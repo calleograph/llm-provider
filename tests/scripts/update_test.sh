@@ -17,7 +17,7 @@ cp -r "$SRC/scripts" "$SRC/.env.example" "$W/"; echo 1.0.0 > "$W/VERSION"
 g "$W" init -q -b main && g "$W" add -A && g "$W" commit -qm "release 1.0.0" && g "$W" tag v1.0.0
 git clone -q --bare "$W" "$O" && g "$W" remote add origin "$O" && g "$W" fetch -q origin
 git clone -q "$O" "$T/branch"; git clone -q --branch v1.0.0 "$O" "$T/release" 2>/dev/null; git clone -q --depth 1 "file://$O" "$T/shallow"
-sed "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=llmptest|; s|^DATA_ROOT=.*|DATA_ROOT=$T/data|" "$SRC/.env.example" > "$T/env"; export ENV_FILE="$T/env"
+sed "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=llmptest|; s|^ASR_ENABLED=.*|ASR_ENABLED=0|; s|^DATA_ROOT=.*|DATA_ROOT=$T/data|" "$SRC/.env.example" > "$T/env"; export ENV_FILE="$T/env"
 check() { bash "$1/scripts/check-updates.sh"; }
 rc_is() { local want="$1"; shift; "$@"; [ $? -eq "$want" ]; }
 
@@ -56,6 +56,49 @@ helper_survives_exit_10() {
 }
 t "помощник: код 10 проверки не завершает его, итог «готово», вывод в live-output.txt" helper_survives_exit_10
 
+# автообновление: помощник целиком, настоящие check-updates.sh и git; update.sh — заглушка (записывает аргументы, переходит на цель)
+A="$T/auto"; AX="$A/data/updater"
+auto_setup() { # ВЕТКА|ТЕГ КЛЮЧ_ENV — свежая установка v1.0.0; в origin уже v1.1.0 и коммит ветки поверх него
+  rm -rf "$A"; mkdir -p "$AX/inbox"; git clone -q "$O" "$A/c" && g "$A/c" checkout -q -B main v1.0.0 || return 1
+  cp "$SRC"/scripts/updater.sh "$A/c/scripts/"
+  printf '#!/bin/sh\necho "$@" >> %s/calls\n[ ! -e %s/broken ] || exit 1\ngit -C %s/c merge -q --ff-only "$3"\n' "$A" "$A" "$A" > "$A/c/scripts/update.sh"
+  printf '#!/bin/sh\nexit 1\n' > "$A/c/scripts/ctl.sh"
+  g "$A/c" update-index --assume-unchanged scripts/update.sh scripts/ctl.sh scripts/updater.sh
+  grep -v '^AUTO_UPDATE_TIME=' "$T/env" | sed "s|^DATA_ROOT=.*|DATA_ROOT=$A/data|" > "$A/env"; [ -z "${1:-}" ] || echo "AUTO_UPDATE_TIME=$1" >> "$A/env"
+  echo '{"ts":1,"message":""}' > "$AX/auto-update.json"
+}
+auto_run() { # ОЖИДАЕМОЕ_СООБЩЕНИЕ — запустить помощника, дождаться итога, остановить
+  local pid i rc=1
+  ENV_FILE="$A/env" bash "$A/c/scripts/updater.sh" run > "$A/log" 2>&1 & pid=$!
+  for i in $(seq 1 "${AUTO_WAIT:-60}"); do grep -q "$1" "$AX/auto-update.json" && { rc=0; break; }; sleep 0.25; done
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  [ $rc -eq 0 ] || { cat "$A/log" "$AX/auto-update.json" "$AX/live-output.txt"; return 1; }
+}
+ago() { date -d "-$1 min" +%H:%M; }
+auto_installs_release() { auto_setup "$(ago 5)" && auto_run "установлена v1.1.0" && [ "$(cat "$A/calls")" = "--yes --ref v1.1.0" ] && [ "$(cat "$A/c/VERSION")" = 1.1.0 ] && auto_run "установлена v1.1.0" && [ "$(wc -l < "$A/calls")" = 1 ]; }
+auto_silent() { auto_setup "$1" && ! AUTO_WAIT=16 auto_run "v1.1.0\|новых версий\|прервана" && [ ! -e "$A/calls" ]; }
+auto_skips_local_edit() { auto_setup "$(ago 5)" && echo edit >> "$A/c/VERSION" && auto_run "изменены файлы проекта" && [ ! -e "$A/calls" ]; }
+auto_skips_bad() { auto_setup "$(ago 5)" && printf "$1\n" "$(git -C "$A/c" rev-parse --short=12 'v1.1.0^{commit}')" > "$AX/history.jsonl" && auto_run "уже был откат" && [ ! -e "$A/calls" ]; }
+auto_reports_failure() { auto_setup "$(ago 5)" && touch "$A/broken" && auto_run "v1.1.0 не установилась"; }
+auto_nothing_new() { auto_setup "$(ago 5)" && g "$A/c" merge -q --ff-only v1.1.0 && auto_run "новых версий нет" && [ ! -e "$A/calls" ]; }
+auto_default_and_schedule() { # без ключа — 01:00; запрос из админки меняет .env, и ближайший уже прошедший срок не срабатывает; плохое время — отказ
+  auto_setup "" || return 1; date +%s | sed 's/.*/{"ts":&,"message":""}/' > "$AX/auto-update.json"
+  ! AUTO_WAIT=8 auto_run никогда && grep -q '"auto_update":"01:00"' "$AX/helper.json" || return 1
+  printf 'action=schedule\ntime=%s\nid=0123456789abcdef\n' "$(ago 5)" > "$AX/inbox/request.txt"
+  ! AUTO_WAIT=24 auto_run "v1.1.0" && grep -qx "AUTO_UPDATE_TIME=$(sed -n 's/.*"auto_update":"\([^"]*\)".*/\1/p' "$AX/helper.json")" "$A/env" && [ ! -e "$A/calls" ] || return 1
+  printf 'action=schedule\ntime=1:00;id\nid=0123456789abcdef\n' > "$AX/inbox/request.txt"
+  ! AUTO_WAIT=8 auto_run никогда && grep -q 'неверный формат' "$AX/status.json" && ! grep -q ';id' "$A/env"
+}
+t "автообновление: в срок ставится релиз (не коммит ветки) и один раз за ночь" auto_installs_release
+t "автообновление: выключено (off) — ничего не делает" auto_silent off
+t "автообновление: срок прошёл больше часа назад — ждёт следующей ночи" auto_silent "$(ago 90)"
+t "автообновление: локальные правки на сервере — пропуск с причиной" auto_skips_local_edit
+t "автообновление: версия не прошла проверку — повторно не ставится" auto_skips_bad '{"at":"x","action":"update","result":"failed","from":"aaaaaaaaaaaa","to":"%s","detail":"verify"}'
+t "автообновление: администратор откатился — версия не возвращается" auto_skips_bad '{"at":"x","action":"rollback","result":"ok","to":"aaaaaaaaaaaa","from":"%s"}'
+t "автообновление: сбой установки виден" auto_reports_failure
+t "автообновление: новых релизов нет" auto_nothing_new
+t "автообновление: по умолчанию 01:00, расписание из админки, неверное время отклонено" auto_default_and_schedule
+
 echo "local edit" >> "$T/branch/VERSION"
 save_and_continue() {
   # shellcheck source=/dev/null
@@ -80,7 +123,7 @@ printf '#!/bin/sh\necho ok\n' > "$F/w/scripts/ctl.sh"; printf '#!/bin/sh\necho %
 g "$F/w" commit -qam "stubs" && g "$F/w" tag v1.2.0 && git clone -q --bare "$F/w" "$F/o.git" && git clone -q --branch v1.2.0 "$F/o.git" "$F/c" 2>/dev/null
 { printf '#!/usr/bin/env bash\n'; for _ in $(seq 300); do echo "# сдвиг"; done; tail -n +2 "$F/w/scripts/update.sh"; } > "$F/u" && mv "$F/u" "$F/w/scripts/update.sh"
 echo 1.3.0 > "$F/w/VERSION"; printf 'FULL_KEY=7\n' >> "$F/w/.env.example"; g "$F/w" commit -qam "release 1.3.0" && g "$F/w" tag v1.3.0 && g "$F/w" push -q "$F/o.git" v1.3.0
-sed "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=llmptest|; s|^DATA_ROOT=.*|DATA_ROOT=$F/data|" "$SRC/.env.example" > "$F/env"
+sed "s|^COMPOSE_PROJECT_NAME=.*|COMPOSE_PROJECT_NAME=llmptest|; s|^ASR_ENABLED=.*|ASR_ENABLED=0|; s|^DATA_ROOT=.*|DATA_ROOT=$F/data|" "$SRC/.env.example" > "$F/env"
 echo "local edit" >> "$F/c/VERSION"
 full_run() {
   PATH="$F/bin:$PATH" ENV_FILE="$F/env" bash "$F/c/scripts/update.sh" --yes || return 1

@@ -81,9 +81,26 @@ def test_schema_matches_php_and_old_database_gets_new_columns(tmp_path):
     db.migrate(old)
     cols = {r[1] for r in old.execute("PRAGMA table_info(llm_users)")}
     assert {"allow_unanonymized", "limit_category_id", "style", "instructions_z"} <= cols
-    assert old.execute("SELECT name, period, tokens FROM llm_limit_categories").fetchone()[:] == ("Базовый", "day", 300000)
+    assert old.execute("SELECT name, period, tokens FROM llm_limit_categories").fetchone()[:] == ("Базовый", "day", 10_000_000)
     db.migrate(old)   # повторно — без ошибок и дублей
     assert old.execute("SELECT COUNT(*) FROM llm_limit_categories").fetchone()[0] == 1
+
+
+def test_old_default_limits_are_raised_once(tmp_path):
+    """Обновление с 2.3: прежние умолчания подняты, свои значения администратора — нет; выбранное позже не перезаписывается."""
+    c = db.connect(tmp_path / "app.sqlite", migrate_schema=True)
+    state = lambda: ([r[0] for r in c.execute("SELECT tokens FROM llm_limit_categories ORDER BY id")],  # noqa: E731
+                     c.execute("SELECT value FROM app_settings WHERE key = 'llm_chat_chat_token_limit'").fetchone()[0])
+    c.execute("DELETE FROM app_settings WHERE key = 'limits_raised'")
+    c.execute("UPDATE llm_limit_categories SET tokens = 300000")
+    c.execute("INSERT INTO llm_limit_categories (name, period, tokens, created_at, updated_at) VALUES ('Стажёры', 'day', 300000, 't', 't')")
+    c.execute("INSERT INTO app_settings (key, value) VALUES ('llm_chat_chat_token_limit', '200000')")
+    db.migrate(c)
+    assert state() == ([10_000_000, 300000], "2000000")
+    c.execute("UPDATE llm_limit_categories SET tokens = 300000")
+    c.execute("UPDATE app_settings SET value = '200000' WHERE key = 'llm_chat_chat_token_limit'")
+    db.migrate(c)
+    assert state() == ([300000, 300000], "200000")
 
 
 def test_admin_reset_text_output_and_ends_sessions(var_dir, capsys):

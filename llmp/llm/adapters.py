@@ -5,6 +5,7 @@ AdapterRegistry.with_defaults(); чат и админка при этом не �
 
 from __future__ import annotations
 
+import re
 from typing import Protocol
 from urllib.parse import quote
 
@@ -24,6 +25,27 @@ class LlmAdapter(Protocol):
                       ca_bundle_path: str | None) -> HttpRequest: ...
 
     def parse_response(self, response: HttpResponse) -> LlmResult: ...
+
+    def window_request(self, provider: ProviderConfig, ca_bundle_path: str | None) -> HttpRequest | None: ...
+
+    def parse_window(self, json, model: str) -> int | None: ...
+
+
+# Сколько не меньше вмещают модели, о которых провайдер не сообщает размер окна (OpenAI, часть шлюзов).
+_KNOWN_WINDOWS = ((re.compile(r"(^|/)claude-"), 200_000), (re.compile(r"(^|/)(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|o[134])"), 128_000))
+
+
+def known_window(model: str) -> int | None:
+    return next((w for rx, w in _KNOWN_WINDOWS if rx.search(model.lower())), None)
+
+
+def _models_request(provider: ProviderConfig, endpoint: str, replacement: str, auth: dict[str, str], ca_bundle_path: str | None) -> HttpRequest | None:
+    """Справочник моделей рядом с адресом чата; нестандартный адрес — None."""
+    url = provider.url()
+    if not url.endswith(endpoint):
+        return None
+    return HttpRequest("GET", url.removesuffix(endpoint) + replacement, {**merge_headers(provider.extra_headers, auth), "Accept": "application/json"},
+                       connect_timeout=provider.connect_timeout, timeout=min(20, provider.response_timeout), ca_bundle_path=ca_bundle_path)
 
 
 def alternate(messages: list[dict]) -> list[dict]:
@@ -134,6 +156,21 @@ class ChatCompletionsAdapter:
         )
 
 
+    def window_request(self, provider: ProviderConfig, ca_bundle_path: str | None) -> HttpRequest | None:
+        auth = {"Authorization": "Bearer " + provider.api_key} if provider.api_key != "" else {}
+        return _models_request(provider, "/chat/completions", "/models", auth, ca_bundle_path)
+
+    def parse_window(self, json, model: str) -> int | None:
+        """polza.ai и OpenRouter — context_length (у маршрута бывает меньше, чем у модели), vLLM — max_model_len; OpenAI не сообщает."""
+        items = _dig(json, "data")
+        for item in items if isinstance(items, list) else []:
+            if _dig(item, "id") == model:
+                sizes = [_php_int(v) for v in (_dig(item, "context_length"), _dig(item, "top_provider", "context_length"),
+                                               _dig(item, "max_model_len"), _dig(item, "context_window")) if isinstance(v, (int, float, str))]
+                return min((s for s in sizes if s), default=None)
+        return None
+
+
 class OpenAiAdapter(ChatCompletionsAdapter):
     type = "openai"
     label = "OpenAI API"
@@ -193,6 +230,16 @@ class AnthropicAdapter:
             output_tokens=_php_int(_dig(json, "usage", "output_tokens")),
             finish_reason=stop if isinstance(stop, str) else None,
         )
+
+
+    def window_request(self, provider: ProviderConfig, ca_bundle_path: str | None) -> HttpRequest | None:
+        auth = {"anthropic-version": provider.api_version if provider.api_version is not None else self.DEFAULT_VERSION}
+        if provider.api_key != "":
+            auth["x-api-key"] = provider.api_key
+        return _models_request(provider, "/messages", "/models/" + quote(provider.model, safe=""), auth, ca_bundle_path)
+
+    def parse_window(self, json, model: str) -> int | None:
+        return _php_int(_dig(json, "max_input_tokens"))
 
 
 class AdapterRegistry:

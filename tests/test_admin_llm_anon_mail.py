@@ -267,6 +267,18 @@ def test_save_model_create_update_and_duplicate(env, conn):
     assert 'value="Быстрая"' in html
 
 
+def test_blank_window_is_resolved_or_reported(env, conn):
+    """Пустое окно: известная модель получает размер сразу, неизвестная — 32 000 и подсказку; в форме видно «авто»."""
+    create_provider(conn, "Polza")
+    page, _ = env.run(llm_models, "save_model", model_form(context_window="", max_output_tokens="64000"))
+    row = conn.execute("SELECT * FROM llm_models WHERE model = 'openai/gpt-4o-mini'").fetchone()
+    assert page.flash_success == "Модель сохранена." and (row["context_window"], row["window_state"]) == (128000, "auto")
+    _, html = env.run(llm_models, query={"edit": str(row["id"])})
+    assert 'name="context_window" value="" placeholder="авто: 128 000"' in html
+    page, _ = env.run(llm_models, "save_model", model_form(context_window="", model="local/unknown"))
+    assert "укажите его вручную" in page.flash_success
+
+
 def test_save_model_validation(env, conn):
     create_provider(conn, "Polza")
     page, html = env.run(llm_models, "save_model", model_form(provider_id="77", max_output_tokens="64000", temperature="5"))

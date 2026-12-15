@@ -21,6 +21,7 @@ from .maintenance import _helper_request, _iso_ts, _read_json, exchange_dir
 CHECK_KEY = "update_last_check"
 LOG_CHUNK = 256 * 1024
 STUCK_AFTER = 30   # секунд: помощник забирает запрос за ~3 с, дольше — он не может его забрать (права, сбой)
+_TIME = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9]")
 _STEP = re.compile(r"^\[(\d+)/(\d+)\] (.+)$", re.M)
 
 
@@ -109,6 +110,13 @@ def handle(page: AdminPage):
     if page.is_post("helper_request") and page.post("helper_action") in ("check", "update"):
         _helper_request(page, x / "inbox")
         return page.redirect_after_post()
+    elif page.is_post("helper_request") and page.post("helper_action") == "schedule":
+        at = page.post("auto_time") if page.post("auto_enabled") == "1" else "off"
+        if at == "off" or _TIME.fullmatch(at):
+            _helper_request(page, x / "inbox", f"time={at}\n")
+        else:
+            page.flash_error = "Укажите время автообновления в виде ЧЧ:ММ."
+        return page.redirect_after_post()
     elif page.is_post("helper_cancel") and page.csrf_ok():
         # запрос, который помощник не забрал: приложение владеет inbox и может его снять — иначе кнопки заблокированы навсегда
         (x / "inbox" / "request.txt").unlink(missing_ok=True)
@@ -155,9 +163,12 @@ def handle(page: AdminPage):
     except OSError:
         pass
 
+    auto = _read_json(x / "auto-update.json") or {}
+    auto = {"time": helper.get("auto_update", "") if isinstance(helper, dict) else "", "tz": (helper or {}).get("tz", ""),
+            "message": auto.get("message", ""), "ago": _ago(int(auto.get("ts") or 0))}
     commit = (os.environ.get("APP_GIT_COMMIT") or "")[:12]
     return page.render(
-        "admin/sections/updates.j2", helper_alive=helper_alive, beat_ago=_ago(beat) if beat else "", st=st, check=check,
+        "admin/sections/updates.j2", helper_alive=helper_alive, beat_ago=_ago(beat) if beat else "", st=st, check=check, auto=auto,
         check_ago=_ago(_iso_ts(check.get("at", ""))) if check.get("at") else "", installed=os.environ.get("APP_VERSION") or "—",
         commit="" if commit == "unknown" else commit, history=history, last_ok=last_ok,
         show_term=st["running"] or status.get("action") == "update")

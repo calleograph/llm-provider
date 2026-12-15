@@ -76,6 +76,10 @@ def handle(page: AdminPage) -> str:
                 else:
                     events.admin(admin, ip, "llm_model_save", True, {"model_id": posted_id, "model": data["model"], "fallbacks": len(data["fallback_ids"])})
                     page.flash_success = "Модель сохранена."
+                    if not data["context_window"]:
+                        m.gateway.detect_windows()
+                        if any(x["id"] == posted_id for x in models.unresolved_windows()):
+                            page.flash_success += " Узнать контекстное окно у провайдера не удалось: пока взято 32 000 токенов, укажите его вручную."
                     edit_id = 0
         elif page.action == "delete_model":
             ok = models.delete(posted_id)

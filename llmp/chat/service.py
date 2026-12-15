@@ -542,7 +542,8 @@ class ChatService:
         try:
             return context_builder.build(
                 int(model["context_window"]), int(model["max_output_tokens"]), layers, project["sources"] if ps.get("use_sources") else [],
-                [{"id": int(m["id"]), "role": str(m["role"]), "content": str(m["content"]), "unanonymized": bool(m.get("unanonymized"))} for m in history],
+                [{"id": int(m["id"]), "role": str(m["role"]), "content": str(m["content"]), "unanonymized": bool(m.get("unanonymized")),
+                  "attachment": bool(m.get("attachment_type"))} for m in history],
                 current,
                 {"text": SUMMARY_PREFIX + "\n\n" + summary["text"], "covered_until_id": summary["covered_until_id"]} if summary is not None else None,
                 project["state"] if ps.get("use_memory") else None,
@@ -552,7 +553,8 @@ class ChatService:
             raise ChatException(
                 "context_overflow",
                 f"Сообщение вместе с инструкциями не помещается в контекст выбранной модели (нужно ~{e.required} токенов, доступно {e.budget}). "
-                "Сократите сообщение или выберите модель с бо́льшим окном.", 422) from None
+                "Выберите модель с бо́льшим окном или сократите сообщение и файл. Если окно у модели на самом деле больше, "
+                "администратор может поправить его в разделе «Модели и резервирование».", 422) from None
 
     def chat_budget(self, spent: int) -> dict:
         """Расход токенов чата и лимит (0 — без ограничения) — для интерфейса."""

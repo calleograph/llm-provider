@@ -1,6 +1,6 @@
 """Фоновые задачи (`python -m llmp.scheduler`, перенос bin/scheduler.php): раз в минуту — очередь писем; раз в час —
 ротация журналов, удаление истёкших веб-сессий и
-телеметрии старше срока хранения. Пульс — файл scheduler.heartbeat в каталоге данных (healthcheck
+телеметрии старше срока хранения, размер окна моделей, которым его никто не задал. Пульс — файл scheduler.heartbeat в каталоге данных (healthcheck
 контейнера). Останавливается по SIGTERM/SIGINT между задачами."""
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from .chat.settings import ChatSettings, php_int
 from .chat.telemetry import Telemetry
 from .logs import LogRotation
 from .mail import MailQueue, MailSettings
+from .module import LlmModule
 from .security import SessionStore
 from .settings import AppSettings
 
@@ -44,6 +45,7 @@ def run_once(last_hourly: float, now: float | None = None) -> float:
                 _task("log rotation", lambda: LogRotation(conn).rotate_if_needed())
                 _task("sessions", lambda: SessionStore(conn).purge_expired())
                 _task("telemetry", lambda: Telemetry(conn).purge(php_int(ChatSettings(AppSettings(conn)).get("telemetry_retention_days"))))
+                _task("model windows", lambda: LlmModule(conn).gateway.detect_windows())
             try:
                 (paths.data() / "scheduler.heartbeat").write_text(str(int(time.time())))
             except OSError:

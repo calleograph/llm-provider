@@ -422,6 +422,35 @@ def test_updates_section_check_update_and_progress(admin, monkeypatch, tmp_path)
     assert 'value="update"' not in maint, "обновление — только в своём разделе"
 
 
+def test_updates_auto_update_schedule(admin, monkeypatch, tmp_path):
+    """Автообновление: страница показывает время из помощника, сохранение кладёт ему проверенный запрос schedule."""
+    x = tmp_path / "upd"
+    (x / "inbox").mkdir(parents=True)
+    monkeypatch.setenv("UPDATER_DIR", str(x))
+    url, req = "/admin/index.php?section=updates", x / "inbox" / "request.txt"
+    beat = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "pid": 1}
+
+    def save(**form):
+        req.unlink(missing_ok=True)
+        page = admin.post(url + "&action=helper_request", data={"csrf": csrf_of(admin.get(url).text), "helper_action": "schedule", **form}).text
+        return page, req.read_text().splitlines()[:2] if req.exists() else None
+
+    (x / "helper.json").write_text(json.dumps(beat))
+    assert "Помощник на сервере ещё прежней версии" in admin.get(url).text
+    (x / "helper.json").write_text(json.dumps({**beat, "auto_update": "01:00", "tz": "UTC+05:00"}))
+    (x / "auto-update.json").write_text(json.dumps({"ts": int(time.time()) - 7200, "message": "новых версий нет"}))
+    page = admin.get(url).text
+    assert 'name="auto_enabled" value="1" checked' in page and 'value="01:00"' in page and "UTC+05:00" in page and "2 ч назад — новых версий нет" in page
+    assert save(auto_enabled="1", auto_time="03:30")[1] == ["action=schedule", "time=03:30"]
+    assert save(auto_time="03:30")[1] == ["action=schedule", "time=off"]
+    for bad in ("25:00", "3:30", "", "01:00\naction=update"):
+        page, sent = save(auto_enabled="1", auto_time=bad)
+        assert "ЧЧ:ММ" in page and sent is None, bad
+    (x / "helper.json").write_text(json.dumps({**beat, "auto_update": "off"}))
+    assert 'name="auto_enabled" value="1">' in admin.get(url).text
+    assert 'value="schedule"' not in admin.get("/admin/index.php?section=maintenance").text
+
+
 def test_admin_menu_icons_are_unique_for_every_section():
     """У каждого пункта меню админки своя пиктограмма — без повторов и без заглушки."""
     from pathlib import Path

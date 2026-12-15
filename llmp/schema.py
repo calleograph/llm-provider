@@ -207,6 +207,7 @@ STEPS: list[tuple[str, ...]] = [
     ("column", 'llm_domain_groups', 'limit_category_id INTEGER REFERENCES llm_limit_categories(id) ON DELETE SET NULL'),
     ("column", 'llm_users', 'limit_category_id INTEGER REFERENCES llm_limit_categories(id) ON DELETE SET NULL'),
     ("seed", 'default_limit_category'),
+    ("seed", 'raised_limits'),
     ("sql", """CREATE TABLE IF NOT EXISTS llm_models (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     provider_id INTEGER NOT NULL REFERENCES llm_providers(id) ON DELETE CASCADE,
@@ -272,6 +273,7 @@ STEPS: list[tuple[str, ...]] = [
     ("column", 'llm_projects', 'state_updated_at TEXT'),
     ("column", 'llm_projects', 'settings TEXT'),
     ("column", 'llm_models', 'system_hint TEXT'),
+    ("column", 'llm_models', 'window_state TEXT'),   # context_window: auto — узнано у провайдера, manual — задал администратор, NULL — ещё не выяснено
     ("column", 'llm_conversations', 'instructions_z BLOB'),
     ("column", 'llm_conversations', 'style TEXT'),
     ("column", 'llm_users', 'style TEXT'),

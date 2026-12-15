@@ -16,7 +16,7 @@ from ..http import HttpTransport, HttpTransportError
 from ..logs import DiagnosticLogger
 from . import failover
 from .access import AccessPolicy
-from .adapters import AdapterRegistry
+from .adapters import AdapterRegistry, known_window
 from .errors import LlmException, LlmResult
 from .health import ModelHealthRepository
 from .models import ModelRepository
@@ -244,6 +244,24 @@ class LlmGateway:
     @staticmethod
     def describe_for_admin(e: LlmException) -> str:
         return _ADMIN_PREFIX.get(e.error_code, "Ошибка " + e.error_code) + ": " + str(e)[:250]
+
+    def detect_windows(self) -> None:
+        """Размер окна моделей, которым его никто не задал, — из справочника провайдера; там нет — известный минимум по имени.
+        Нет связи или отказ в доступе — значение не меняется, следующая попытка через час (планировщик)."""
+        for model in self.models.unresolved_windows() if self.models is not None else []:
+            try:
+                provider = self._load_provider(model["provider_id"]).with_model(model["id"], model["model"], model["max_output_tokens"], None)
+                adapter = self.adapters.get(provider.type)
+                request = adapter.window_request(provider, self.ca_bundle_path() if provider.use_corporate_ca else None)
+                response = self.transport.send(request) if request is not None else None
+            except Exception:  # noqa: BLE001 — справочник необязателен: ни админка, ни планировщик из-за него не падают
+                continue
+            if response is not None and not response.is_success() and response.status not in (404, 405):
+                continue
+            window = (adapter.parse_window(response.json(), model["model"]) if response is not None and response.is_success() else None) \
+                or known_window(model["model"])
+            if window is not None and window >= 1024:
+                self.models.save_window(model, window)
 
     def _load_provider(self, provider_id: int) -> ProviderConfig:
         try:

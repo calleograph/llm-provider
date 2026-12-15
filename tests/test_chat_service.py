@@ -661,3 +661,27 @@ def test_chat_token_limit_closes_a_long_chat_before_any_request(env):
     assert env.send("Новая тема")["conversation"]["tokens_spent"] == 1000, "новый чат начинает с нуля"
     env.module.chat_settings.save({"chat_token_limit": "0"})
     assert env.send("Снова", cid)["conversation"]["tokens_spent"] == 3000, "0 — без ограничения"
+
+
+def test_big_document_is_answered_and_remembered_after_window_detection(monkeypatch, tmp_path):
+    """Приказ на ~80 000 знаков: с окном-заглушкой 32 000 не проходил; окно узнано у провайдера — проходит, и второй вопрос уходит с документом."""
+    use_service(monkeypatch)
+    e = Env(replace=lambda t: t)
+    text = "Приказ. Ответственный — начальник отдела охраны труда.\n" + "Пункт положения о системе управления.\n" * 2100
+
+    def upload():   # обработчик забирает файл, поэтому каждая отправка — новая загрузка, как в браузере
+        doc = tmp_path / "prikaz.txt"
+        doc.write_text(text, encoding="utf-8")
+        return [{"tmp_name": str(doc), "name": doc.name, "size": doc.stat().st_size, "error": 0}]
+
+    with pytest.raises(ChatException) as ex:
+        e.send("что там", uploads=upload())
+    assert ex.value.error_code == "context_overflow" and "доступно" in ex.value.user_message and not e.llm_bodies()
+    e.conn.execute("UPDATE llm_models SET model = 'anthropic/claude-haiku-5.5'")
+    with monkeypatch.context() as mp:
+        mp.setattr(e.module.gateway.transport, "send", lambda r: HttpResponse(200, json.dumps({"data": [{"id": "anthropic/claude-haiku-5.5", "context_length": 1000000}]})))
+        e.module.gateway.detect_windows()
+    cid = e.send("что там", uploads=upload())["conversation"]["id"]
+    e.transport.requests.clear()
+    e.send("а кто ответственный?", cid)
+    assert "начальник отдела охраны труда" in e.llm_bodies()[0]

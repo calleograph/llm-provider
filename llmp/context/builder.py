@@ -54,7 +54,8 @@ def build(context_window: int, max_output: int, layers: dict, sources: list[dict
     # История после сводки; сообщения, ушедшие без обезличивания, повторно не передаются никому.
     covered = int((summary or {}).get("covered_until_id") or 0)
     candidates = [
-        {"id": int(m["id"]), "role": m["role"], "content": UNANONYMIZED_STUB if m.get("unanonymized") else str(m["content"])}
+        {"id": int(m["id"]), "role": m["role"], "content": UNANONYMIZED_STUB if m.get("unanonymized") else str(m["content"]),
+         "attachment": bool(m.get("attachment"))}
         for m in history if int(m["id"]) > covered
     ]
     history_total = sum(tokens(m["content"]) for m in candidates)
@@ -79,13 +80,16 @@ def build(context_window: int, max_output: int, layers: dict, sources: list[dict
         data = volatile + [{"title": f"Источники проекта — {chunks_used} наиболее подходящих фрагментов из {chunks_total}", "text": source_text}]
     used += source_tokens
 
-    # 3. История: от свежих к ранним, пока помещается (потолок истории администратора — поверх окна).
-    left = min(rest - used, history_cap_tokens) if history_cap_tokens is not None else rest - used
-    kept, history_tokens = [], 0
+    # 3. История: от свежих к ранним, пока помещается (потолок истории администратора — поверх окна). Сообщения с документами
+    # в потолок не входят, только в окно: иначе уже второй вопрос по большому документу уходил бы без него.
+    left = rest - used
+    cap = history_cap_tokens if history_cap_tokens is not None else left
+    kept, history_tokens, capped = [], 0, 0
     for m in reversed(candidates):
         t = tokens(m["content"])
-        if history_tokens + t > left:
+        if history_tokens + t > left or (not m["attachment"] and capped + t > cap):
             break
+        capped += 0 if m["attachment"] else t
         history_tokens += t
         kept.append(m)
     kept.reverse()

@@ -510,7 +510,7 @@ function initUpdateTerminal() {
         render(d);
         if (d.stuck && box.getAttribute('data-stuck') !== '1') { location.assign('index.php?section=updates'); return; }   // страница покажет причину и кнопку отмены
         // действие закончилось, пока окно было открыто, — перечитать страницу: версии, история, кнопки
-        if (wasRunning && !d.running && d.action === 'check') { location.assign('index.php?section=updates'); return; }
+        if (wasRunning && !d.running && (d.action === 'check' || d.action === 'schedule')) { location.assign('index.php?section=updates'); return; }
         wasRunning = d.running;
         schedule(d.running ? 1500 : 8000);
       })

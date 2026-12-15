@@ -86,6 +86,8 @@ def handle(page: AdminPage) -> str:
                         " Адрес изменился — сохранённый ключ API сброшен, введите его заново."
                         if api_key == "" and php_str(existing["base_url"]) != data["base_url"] else "")
                 del api_key, headers_raw, headers
+                if not field_errors:
+                    m.gateway.detect_windows()
         elif page.action == "save_chat_settings":
             style = page.post("style_default")
             values = {
@@ -134,6 +136,8 @@ def handle(page: AdminPage) -> str:
                 page.flash_success = f"Нейросеть «{existing['name']}» удалена вместе с назначенными правами."
             else:   # test_provider
                 r = test_results[posted_id] = m.gateway.test_connection(posted_id)
+                if r["ok"]:
+                    m.gateway.detect_windows()
                 events.admin(admin, ip, "llm_provider_test", r["ok"], {"id": posted_id, "name": existing["name"], "duration_ms": r["duration_ms"]})
 
     type_defaults = {t: {**a.defaults(), "label": a.label} for t, a in registry.all().items()}

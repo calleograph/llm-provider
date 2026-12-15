@@ -20,7 +20,7 @@ from .... import paths
 from ..base import AdminPage
 
 ACTIONS = {"check": "Проверить обновления", "update": "Обновить", "backup": "Создать резервную копию",
-           "verify": "Проверить службы", "diag": "Собрать диагностику"}
+           "verify": "Проверить службы", "diag": "Собрать диагностику", "schedule": "Расписание автообновления"}
 DB_CHECK_KEY = "maintenance_db_quick_check"
 DB_CHECK_TTL = 600   # PRAGMA quick_check на большой БД читает весь файл — не чаще раза в 10 минут
 
@@ -80,7 +80,7 @@ def _num(v: float) -> str:
     return f"{v:,.1f}".replace(",", " ").replace(".", ",")
 
 
-def _helper_request(page: AdminPage, inbox: Path) -> None:
+def _helper_request(page: AdminPage, inbox: Path, extra: str = "") -> None:
     want = page.post("helper_action")
     if not page.csrf_ok():
         page.flash_error = "Форма устарела, обновите страницу."
@@ -93,9 +93,9 @@ def _helper_request(page: AdminPage, inbox: Path) -> None:
     else:
         # только белый список «ключ=значение»; помощник на хосте проверит формат ещё раз
         tmp = inbox / f".request.{secrets.token_hex(6)}"
-        tmp.write_text(f"action={want}\nid={secrets.token_hex(8)}\n", encoding="utf-8")
+        tmp.write_text(f"action={want}\n{extra}id={secrets.token_hex(8)}\n", encoding="utf-8")
         os.replace(tmp, inbox / "request.txt")
-        page.module.events.admin(page.admin, page.ip, "maintenance_request", True, {"action": want})
+        page.module.events.admin(page.admin, page.ip, "maintenance_request", True, {"action": want, **({"value": extra.strip()} if extra else {})})
         page.flash_success = f"Запрос «{ACTIONS[want]}» передан помощнику обслуживания."
 
 
@@ -188,5 +188,5 @@ def handle(page: AdminPage) -> str:
         }
     page.page_title = "Обслуживание и состояние"
     return page.render("admin/sections/maintenance.j2", tiles=tiles, host=host if isinstance(host, dict) else None, services=services,
-                       actions={k: v for k, v in ACTIONS.items() if k not in ("check", "update")}, helper_alive=helper_alive, status=status_text,
+                       actions={k: v for k, v in ACTIONS.items() if k not in ("check", "update", "schedule")}, helper_alive=helper_alive, status=status_text,
                        errors=[e | {"when": str(e["created_at"])[:16].replace("T", " "), "short": str(e["message"])[:200]} for e in errors])

@@ -77,6 +77,22 @@
   </div>
 </section>
 
+<section class="llm-card upd-auto">
+  <p class="section-title">Автообновление</p>
+  {% if helper_alive and not auto.time %}
+  <div class="alert alert-warn upd-alert">Помощник на сервере ещё прежней версии и не умеет обновлять по расписанию. Обновите его на сервере: <code>sudo scripts/updater.sh install</code>.</div>
+  {% endif %}
+  {% if st.action == 'schedule' and st.state == 'failed' %}<div class="alert alert-error upd-alert">Не сохранено: {{ st.message }}</div>{% endif %}
+  <form method="post" action="index.php?section=updates&action=helper_request" class="upd-actions">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="helper_action" value="schedule">
+    <label class="llm-inline-check"><input type="checkbox" name="auto_enabled" value="1"{% if auto.time != 'off' %} checked{% endif %}> Устанавливать новые версии автоматически</label>
+    <label class="upd-auto-time">каждый день в <input class="text-input" type="time" name="auto_time" value="{{ auto.time if auto.time and auto.time != 'off' else '01:00' }}" required></label>
+    <button class="btn" type="submit"{% if not auto.time or not helper_alive or st.running %} disabled{% endif %}>Сохранить</button>
+  </form>
+  <p class="muted meta">Время сервера{% if auto.tz %} ({{ auto.tz }}){% endif %}. Ставятся только выпущенные версии, с резервной копией и возвратом прежней при сбое; чат в это время недоступен 1–3 минуты.
+    {% if auto.message %}<br>Последний запуск: {{ auto.ago }} — {{ auto.message }}.{% endif %}</p>
+</section>
+
 <section class="llm-card upd-term" data-upd-term data-running="{{ '1' if st.running else '0' }}" data-stuck="{{ '1' if st.stuck else '0' }}"{% if not show_term %} hidden{% endif %}>
   <div class="upd-term-head">
     <p class="section-title">{{ 'Ход обновления' if st.action in ('update', '') else 'Ход операции' }}</p>

@@ -69,12 +69,22 @@ def _seed_default_limit_category(conn: sqlite3.Connection) -> None:
     period = get("llm_chat_limit_period")
     period = period if period in ("day", "week", "month", "none") else "day"
     raw = get("llm_chat_limit_tokens")
-    tokens = None if period == "none" else max(0, int(raw) if raw not in (None, "") else 300000)
+    tokens = None if period == "none" else max(0, int(raw) if raw not in (None, "") else 10_000_000)
     now = now_iso()
     conn.execute(
         "INSERT INTO llm_limit_categories (name, period, tokens, storage_mb, is_default, created_at, updated_at) VALUES (?, ?, ?, 50, 1, ?, ?)",
         ("Базовый", period, tokens, now, now),
     )
+
+
+def _seed_raised_limits(conn: sqlite3.Connection) -> None:
+    """2.4.0: прежние значения по умолчанию (300 000 в день, 200 000 на чат) поднимаются один раз; выбранное администратором после этого не трогаем."""
+    if conn.execute("SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = 'limits_raised')").fetchone()[0]:
+        return
+    with transaction(conn):
+        conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('limits_raised', '1')")
+        conn.execute("UPDATE llm_limit_categories SET tokens = 10000000 WHERE name = 'Базовый' AND period = 'day' AND tokens = 300000")
+        conn.execute("UPDATE app_settings SET value = '2000000' WHERE key = 'llm_chat_chat_token_limit' AND value = '200000'")
 
 
 def seed_default_models(conn: sqlite3.Connection) -> None:
@@ -117,6 +127,7 @@ def _seed_conversation_tokens(conn: sqlite3.Connection) -> None:
 
 
 SEEDS = {"conversation_tokens": _seed_conversation_tokens, "default_limit_category": _seed_default_limit_category, "default_models": seed_default_models,
+         "raised_limits": _seed_raised_limits,
          "dlp_rules": _seed_dlp_rules, "outbound_index": _seed_outbound_index}
 
 

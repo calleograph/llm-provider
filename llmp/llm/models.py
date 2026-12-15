@@ -24,6 +24,9 @@ def php_is_numeric(v) -> bool:
     return isinstance(v, str) and bool(_NUMERIC.fullmatch(v))
 
 
+DEFAULT_WINDOW = 32000   # как в схеме; настоящее окно — LlmGateway.detect_windows()
+
+
 class ModelRepository:
     def __init__(self, conn: sqlite3.Connection):
         self.conn = conn
@@ -68,23 +71,35 @@ class ModelRepository:
             chain += [i for i in allowed_models if i not in chain]
         return chain
 
+    def unresolved_windows(self) -> list[dict]:
+        """Модели, чьё окно никто не задавал: в базе осталось значение по умолчанию."""
+        return [self._normalize(r) for r in self.conn.execute(
+            "SELECT * FROM llm_models WHERE window_state IS NULL AND context_window = ?", (DEFAULT_WINDOW,)).fetchall()]
+
+    def save_window(self, model: dict, window: int) -> None:
+        self.conn.execute("UPDATE llm_models SET context_window = ?, window_state = 'auto' WHERE id = ? AND model = ? AND window_state IS NULL",
+                          (window, model["id"], model["model"]))
+
     def create(self, data: dict) -> int:
         now = db.now_iso()
         b = self._bind(data)
         cur = self.conn.execute(
             "INSERT INTO llm_models (provider_id, model, display_name, context_window, max_output_tokens, temperature, supports_streaming, supports_json, "
-            "priority, is_enabled, fallback_ids, price_in_per_mtoken, price_out_per_mtoken, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "priority, is_enabled, fallback_ids, price_in_per_mtoken, price_out_per_mtoken, window_state, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (php_int(data["provider_id"]), *b.values(), now, now),
         )
         return int(cur.lastrowid)
 
     def update(self, model_id: int, data: dict) -> None:
         b = self._bind(data)
+        current = self.find(model_id)
+        if b["window_state"] is None and current is not None and current["window_state"] == "auto" and current["model"] == b["model"]:
+            b |= {"context_window": current["context_window"], "window_state": "auto"}   # та же модель — узнанное окно остаётся
         with db.transaction(self.conn):
             self.conn.execute(
                 "UPDATE llm_models SET model = ?, display_name = ?, context_window = ?, max_output_tokens = ?, temperature = ?, supports_streaming = ?, "
-                "supports_json = ?, priority = ?, is_enabled = ?, fallback_ids = ?, price_in_per_mtoken = ?, price_out_per_mtoken = ?, updated_at = ? WHERE id = ?",
+                "supports_json = ?, priority = ?, is_enabled = ?, fallback_ids = ?, price_in_per_mtoken = ?, price_out_per_mtoken = ?, window_state = ?, updated_at = ? WHERE id = ?",
                 (*b.values(), db.now_iso(), model_id),
             )
             # Модель по умолчанию — зеркало полей провайдера (совместимость со схемой «провайдер = модель»).
@@ -112,10 +127,11 @@ class ModelRepository:
         name = str(data.get("display_name") or "").strip(" \t\n\r\0\x0b")
         if name == "" or len(name) > 80:
             errors["display_name"] = "Название — от 1 до 80 символов."
+        auto = php_int(data.get("context_window") or 0) == 0   # пусто — узнать у провайдера
         for f, (lo, hi) in {"context_window": (1024, 10_000_000), "max_output_tokens": (16, 1_000_000), "priority": (0, 10000)}.items():
-            if not lo <= php_int(data.get(f) or 0) <= hi:
+            if not (auto and f == "context_window") and not lo <= php_int(data.get(f) or 0) <= hi:
                 errors[f] = f"Допустимый диапазон: {lo}–{hi}."
-        if php_int(data.get("max_output_tokens") or 0) >= php_int(data.get("context_window") or 0):
+        if not auto and php_int(data.get("max_output_tokens") or 0) >= php_int(data.get("context_window") or 0):
             errors["max_output_tokens"] = "Длина ответа должна быть меньше контекстного окна."
         t = data.get("temperature", "")
         if t not in ("", None) and (not php_is_numeric(t) or not 0 <= float(t) <= 2):
@@ -147,7 +163,7 @@ class ModelRepository:
         return {
             "model": str(data["model"]),
             "display_name": str(data["display_name"]).strip(" \t\n\r\0\x0b"),
-            "context_window": php_int(data["context_window"]),
+            "context_window": php_int(data["context_window"]) or DEFAULT_WINDOW,
             "max_output_tokens": php_int(data["max_output_tokens"]),
             "temperature": num(data.get("temperature")),
             "supports_streaming": 0 if php_empty(data.get("supports_streaming")) else 1,
@@ -157,6 +173,7 @@ class ModelRepository:
             "fallback_ids": json.dumps([php_int(x) for x in fb], separators=(",", ":")),
             "price_in": num(data.get("price_in")),
             "price_out": num(data.get("price_out")),
+            "window_state": "manual" if php_int(data["context_window"]) else None,
         }
 
     @staticmethod

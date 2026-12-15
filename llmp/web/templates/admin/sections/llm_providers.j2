@@ -235,7 +235,7 @@
   </div>
   <div class="form-row">
     <div class="field">
-      <label class="field-label" for="history_max_chars">Потолок истории в контексте (символов) — дополнительно к окну модели{{ setting_code('CHAT_HISTORY_MAX_CHARS') }}</label>
+      <label class="field-label" for="history_max_chars">Потолок истории в контексте (символов, без вложенных документов) — дополнительно к окну модели{{ setting_code('CHAT_HISTORY_MAX_CHARS') }}</label>
       <input class="text-input" type="number" id="history_max_chars" name="history_max_chars" value="{{ chat.get('history_max_chars') }}">
     </div>
     <div class="field">
