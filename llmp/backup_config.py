@@ -74,6 +74,7 @@ class ConfigBackupService:
                 "groups": [{
                     "display_name": str(g["display_name"]), "group_ref": str(g["group_ref"]), "is_enabled": bool(g["is_enabled"]),
                     "allow_unanonymized": bool(g.get("allow_unanonymized") or False),
+                    "subject_type": str(g.get("subject_type") or DomainGroupRepository.SUBJECT_GROUP),
                 } for g in self.groups.for_domain(c.id)],
             })
 
@@ -193,15 +194,19 @@ class ConfigBackupService:
                 if err is not None:
                     warn(f"Группа «{display}» ({name}): {err} Пропущена.")
                     continue
+                subject = DomainGroupRepository.SUBJECT_USER if gd.get("subject_type") == DomainGroupRepository.SUBJECT_USER \
+                    else DomainGroupRepository.SUBJECT_GROUP
                 found = next((g for g in self.groups.for_domain(domain_id) if str(g["group_ref"]).lower() == ref.lower()), None)
                 enabled = bool(gd.get("is_enabled", True))
                 allow = bool(gd.get("allow_unanonymized") or False)
                 if found is not None:
                     self.groups.update(int(found["id"]), display, ref, enabled)
                     self.groups.set_allow_unanonymized(int(found["id"]), allow)
+                    if "subject_type" in gd:   # в архивах до 2.3.0 вида записи нет
+                        self.conn.execute("UPDATE llm_domain_groups SET subject_type = ? WHERE id = ?", (subject, int(found["id"])))
                     stats["groups_updated"] += 1
                 else:
-                    new_id = self.groups.create(domain_id, display, ref, enabled, actor)
+                    new_id = self.groups.create(domain_id, display, ref, enabled, actor, subject)
                     if allow:
                         self.groups.set_allow_unanonymized(new_id, True)
                     stats["groups_created"] += 1

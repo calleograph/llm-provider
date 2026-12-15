@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.13" }
       - name: "poppler и tesseract (извлечение PDF и OCR — тесты без пропусков)"
-        run: sudo apt-get install -y --no-install-recommends poppler-utils tesseract-ocr tesseract-ocr-rus >/dev/null
+        run: sudo apt-get install -y --no-install-recommends poppler-utils antiword catdoc tesseract-ocr tesseract-ocr-rus >/dev/null
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q
       - name: build app image

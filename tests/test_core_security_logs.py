@@ -334,3 +334,25 @@ def test_user_event_goes_to_app_log(conn):
     """Событие пользователя пишется в app_log с деталями после двоеточия."""
     LlmEventLog(AppLogger(conn)).user("10.0.0.1", "ivanov", LlmEventLog.OP_AUTH, "SUCCESS", {"groups": ["A"]})
     assert conn.execute("SELECT result FROM app_log").fetchone()[0] == "SUCCESS:groups=A"
+
+
+# ---- ограничение попыток входа ----
+def test_login_delay_counts_down_and_refused_attempts_do_not_extend_it(conn, monkeypatch):
+    now = [1_000_000]
+    monkeypatch.setattr(security.time, "time", lambda: now[0])
+    limiter = security.RateLimiter(conn)
+    assert [limiter.acquire("k") for _ in range(6)] == [0, 0, 0, 0, 0, 2]
+    assert limiter.acquire("k") == 2
+    now[0] += 1
+    assert limiter.acquire("k") == 1
+    now[0] += 1
+    assert limiter.acquire("k") == 0, "срок вышел — одна попытка"
+    assert limiter.acquire("k") == 4, "следующая задержка вдвое больше"
+    limiter.reset_on_success("k")
+    assert limiter.acquire("k") == 0
+
+
+def test_provider_headers_and_key_are_ascii_only():
+    from llmp.llm.providers import ProviderValidator
+    assert ProviderValidator.parse_headers("X-Title: Company") == ({"X-Title": "Company"}, None)
+    assert "недопустимое значение" in ProviderValidator.parse_headers("X-Title: Компания")[1]

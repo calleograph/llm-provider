@@ -178,12 +178,17 @@ def test_log_tabs_render(admin, tab):
     assert r.status_code == 200 and "Всего записей" in r.text
 
 
-def test_missing_section_placeholder(admin, monkeypatch):
-    import llmp.web.admin.routes as routes
-    monkeypatch.setattr(routes, "SECTIONS", routes.SECTIONS + ("nonexistent",))
-    monkeypatch.setitem(routes.SECTION_LABELS, "nonexistent", "Не перенесён")
-    r = admin.get("/admin/index.php?section=nonexistent")
-    assert r.status_code == 200 and "Раздел переносится" in r.text
+def test_slow_section_does_not_stop_the_process(admin, monkeypatch):
+    """Раздел ждёт внешний сервис — цикл событий свободен: раздел выполняется в отдельном потоке."""
+    import asyncio
+    from llmp.web.admin.sections import status
+
+    def handle(page):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()
+        return "в потоке"
+    monkeypatch.setattr(status, "handle", handle)
+    assert "в потоке" in admin.get("/admin/index.php?section=status").text
 
 
 def test_section_exception_gives_500_page(admin, monkeypatch):
@@ -311,6 +316,20 @@ def test_backup_round_trip_to_empty_db():
     for k in ("domains", "providers", "access_matrix", "chat_settings"):
         assert again[k] == orig[k]
     assert dst_conn.execute("SELECT api_key_encrypted FROM llm_providers").fetchone()[0] is None
+
+
+def test_backup_keeps_individual_users():
+    """Отдельный пользователь не превращается при переносе в группу AD; в старом архиве без вида записи ничего не меняется."""
+    c = _seeded()
+    c.execute("UPDATE llm_domain_groups SET group_ref = 'ivanov', subject_type = 'user'")
+    data = ConfigBackupService.from_module(LlmModule(c)).build_export_data()
+    dst = kit.database()
+    svc = ConfigBackupService.from_module(LlmModule(dst))
+    svc.apply_import(data, "admin")
+    assert dst.execute("SELECT subject_type FROM llm_domain_groups").fetchone()[0] == "user"
+    del data["domains"][0]["groups"][0]["subject_type"]
+    svc.apply_import(data, "admin")
+    assert dst.execute("SELECT subject_type FROM llm_domain_groups").fetchone()[0] == "user"
 
 
 def test_import_failure_rolls_back_everything(monkeypatch):

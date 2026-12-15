@@ -72,6 +72,8 @@ def handle(page: AdminPage) -> str:
                     categories.update(posted_id, data["name"], data["period"], tokens, storage_mb, data["is_default"])
                     events.admin(admin, ip, "llm_limit_category_update", True, {"id": posted_id, **audit})
                     page.flash_success = f"Категория «{data['name']}» сохранена."
+                    if not data["is_default"] and categories.find(posted_id)["is_default"]:
+                        page.flash_success += " Она осталась категорией по умолчанию: чтобы сменить её, отметьте другую."
             else:
                 category = categories.find(posted_id)
                 if category is None:

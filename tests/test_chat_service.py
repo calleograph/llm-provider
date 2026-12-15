@@ -222,6 +222,23 @@ def test_message_limits_and_empty_input(env):
     assert env.transport.requests == []
 
 
+def test_failed_attachment_is_named_only_among_several(env, tmp_path):
+    """Вложений несколько — отправитель видит, какой файл не прочитан; наружу ничего не ушло, в журналах имени нет."""
+    good, bad = tmp_path / "a.txt", tmp_path / "b.txt"
+    good.write_text("Отчёт готов.")
+    bad.write_text("")
+    uploads = [{"tmp_name": str(f), "name": n, "size": f.stat().st_size, "error": 0}
+               for f, n in ((good, "отчёт.txt"), (bad, "смета Ивановой.txt"))]
+    with pytest.raises(ChatException) as e:
+        env.send("x", uploads=uploads)
+    assert e.value.user_message.startswith("«смета Ивановой.txt»: ")
+    with pytest.raises(ChatException) as e:
+        env.send("x", uploads=uploads[1:])
+    assert "смета" not in e.value.user_message
+    assert env.transport.requests == []
+    assert "Ивановой" not in env.all_stored_text()
+
+
 def test_preferences_and_styles(env):
     """Стиль и инструкции: обезличиваются, недоступный стиль отклоняется."""
     allowed = env.chat.allowed_styles()

@@ -13,6 +13,8 @@ import secrets
 import sqlite3
 import time
 
+from .db import transaction
+
 COOKIE = "ADPWD_SESSION"
 DEFAULT_ADMIN_IDLE_TIMEOUT_SECONDS = 14400
 MAX_ADMIN_IDLE_TIMEOUT_SECONDS = 86400
@@ -79,12 +81,19 @@ def csrf_rotate(s: Session) -> None:
     s["csrf_token"] = secrets.token_hex(32)
 
 
+def drop_admin(s: Session) -> None:
+    """Выход из админки: вход в чат в той же сессии остаётся, идентификатор меняется."""
+    for k in [k for k in s if k.startswith("admin_")]:
+        del s[k]
+    s.regenerate()
+
+
 def enforce_admin_idle_timeout(s: Session, idle_timeout_seconds: int | None = None) -> bool:
     timeout = min(idle_timeout_seconds, MAX_ADMIN_IDLE_TIMEOUT_SECONDS) if idle_timeout_seconds and idle_timeout_seconds > 0 else DEFAULT_ADMIN_IDLE_TIMEOUT_SECONDS
     now = int(time.time())
     last = s.get("admin_last_activity")
     if last is not None and now - int(last) > timeout:
-        s.destroy()
+        drop_admin(s)
         return False
     s["admin_last_activity"] = now
     return True
@@ -104,16 +113,23 @@ class RateLimiter:
         # старые записи всех адресов, а не только текущего — таблица не растёт от разовых адресов
         self.conn.execute("DELETE FROM rate_limit WHERE attempted_at <= ?", (now - self.WINDOW_SECONDS,))
 
-    def recent_attempt_count(self, bucket: str) -> int:
-        return self.conn.execute(
-            "SELECT COUNT(*) FROM rate_limit WHERE bucket_key = ? AND attempted_at > ?", (bucket, int(time.time()) - self.WINDOW_SECONDS)
-        ).fetchone()[0]
-
     def retry_after_seconds(self, bucket: str) -> int:
-        count = self.recent_attempt_count(bucket)
+        """Сколько осталось ждать: задержка растёт с каждой попыткой и отсчитывается от последней."""
+        now = int(time.time())
+        count, last = self.conn.execute("SELECT COUNT(*), MAX(attempted_at) FROM rate_limit WHERE bucket_key = ? AND attempted_at > ?",
+                                        (bucket, now - self.WINDOW_SECONDS)).fetchone()
         if count < self.MAX_ATTEMPTS_BEFORE_DELAY:
             return 0
-        return min(300, 2 ** (count - self.MAX_ATTEMPTS_BEFORE_DELAY + 1))
+        return max(0, last + min(300, 2 ** (count - self.MAX_ATTEMPTS_BEFORE_DELAY + 1)) - now)
+
+    def acquire(self, bucket: str) -> int:
+        """0 — попытка разрешена и записана (до проверки пароля: параллельные запросы не проскочат мимо счётчика);
+        иначе — сколько секунд ждать. Отклонённая попытка не записывается и срок не продлевает."""
+        with transaction(self.conn):
+            retry = self.retry_after_seconds(bucket)
+            if retry == 0:
+                self.record_attempt(bucket)
+            return retry
 
     def reset_on_success(self, bucket: str) -> None:
         self.conn.execute("DELETE FROM rate_limit WHERE bucket_key = ?", (bucket,))

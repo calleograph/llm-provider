@@ -365,6 +365,9 @@ def test_llm_limits_crud(db):
     assert page.flash_success == "Категория «Base2» сохранена."
     assert tuple(db.execute("SELECT name, period, tokens, storage_mb FROM llm_limit_categories WHERE id = ?", (cid,)).fetchone()) == ("Base2", "none", None, None)
     assert "period=none; storage_mb=без ограничения" in last_audit(db)["details"]
+    page, _ = run(db, llm_limits, "update_category", {"id": str(cid), "name": "Base2", "period": "none", "unlimited_storage": "1"})
+    assert "осталась категорией по умолчанию" in page.flash_success, "снять признак можно, только назначив другую"
+    assert db.execute("SELECT is_default FROM llm_limit_categories WHERE id = ?", (cid,)).fetchone()[0] == 1
     page, _ = run(db, llm_limits, "delete_category", {"id": str(cid)})
     assert page.flash_error.startswith("Нельзя удалить категорию по умолчанию")
     other = db.execute("INSERT INTO llm_limit_categories (name, period, tokens, storage_mb, is_default, created_at, updated_at) "

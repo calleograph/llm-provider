@@ -40,13 +40,14 @@
     Обезличивание выполняется на этом сервере (контейнер <code>anonymizer</code>, без выхода в интернет): распознавание имён (slovnet + navec),
     морфология ФИО (pymorphy3), ИНН/СНИЛС/ОГРН с контрольными суммами, карты, счета, адреса, телефоны, почта, IP, серверы, учётные записи,
     суммы, номера договоров, словарь организации. Пароли, токены и ключи скрываются <strong>всегда</strong>, при любом профиле и любых правах.
-    После обработки результат проверяется повторно; при утечке или сбое запрос в нейросеть не отправляется.
+    После обработки результат проверяется повторно: пропущенное скрывается, а если скрыть не удалось или сервис недоступен — запрос в нейросеть не отправляется.
+    «Полный» рассчитан на документы: в программном коде и настройках он скрывает много лишнего.
   </p>
   <div class="form-row">
     <div class="field">
       <label class="field-label" for="internal_profile">Профиль{{ setting_code('ANON_INTERNAL_PROFILE') }}</label>
       <select class="text-input{{ cls(field_errors, 'internal_profile') }}" id="internal_profile" name="internal_profile">
-{% for p, label in {'basic': 'Базовый — люди «Иван И.», города остаются, организации с правовой формой', 'strict': 'Строгий — «Участник N», заменяется всё', 'custom': 'Настраиваемый — действия по категориям ниже'}.items() %}
+{% for p, label in {'basic': 'Базовый — люди «Иван И.», города остаются, организации с правовой формой', 'strict': 'Строгий — «Лицо N», заменяется всё', 'full': 'Полный — как строгий, плюс все ключи, коды, номера заявок и расширенный набор правил', 'custom': 'Настраиваемый — действия по категориям ниже'}.items() %}
         <option value="{{ p }}" {{ 'selected' if current.get('internal_profile', 'basic') == p else '' }}>{{ label }}</option>
 {% endfor %}
       </select>
@@ -195,8 +196,9 @@
   <span class="status-line"><span class="label">Временный каталог:</span> <span class="value {{ 'status-ok' if tmp_ok else 'status-bad' }}">{{ 'доступен для записи' if tmp_ok else 'недоступен для записи' }}</span></span>
 </div>
 <p class="muted llm-note">
-  Текст извлекается здесь же, на сервере: TXT/CSV, DOCX/ODT/XLSX — встроенно; PDF — <code>pdftotext</code>; сканы и изображения —
-  <code>pdftoppm</code> + <code>tesseract</code>. Инструменты входят в образ приложения. Если для файла нужен недоступный инструмент,
+  Текст извлекается здесь же, на сервере: текстовые файлы, таблицы (XLSX, XLS, XLSB, ODS, CSV), DOCX, PPTX, ODT, RTF, HTML и письма
+  (EML, MSG) — встроенно; DOC — <code>antiword</code> или <code>catdoc</code>; PDF — <code>pdftotext</code>; сканы, картинки и
+  страницы PDF с картинками — <code>pdftoppm</code> + <code>tesseract</code>. Инструменты входят в образ приложения. Если для файла нужен недоступный инструмент,
   отправка блокируется. Исходный файл никуда не передаётся и удаляется сразу после извлечения текста.
 </p>
 {% set file_field_codes = {'max_upload_mb': 'FILE_MAX_UPLOAD_MB', 'max_extracted_chars': 'FILE_MAX_EXTRACTED_CHARS', 'ocr_max_pages': 'FILE_OCR_MAX_PAGES', 'tool_timeout': 'FILE_TOOL_TIMEOUT'} %}

@@ -4,7 +4,7 @@
 Для каждого текста: доля значений «должно исчезнуть», которых нет в результате, и число значений «должно остаться», которые пропали;
 плюс время, скорость (знаков/с) и пик памяти процесса. Тексты и найденные значения не печатаются — только счётчики.
 
-    PYTHONPATH=. python -m tests.benchmark_docclean /путь/к/docclean [--profile strict|basic] [--json]
+    PYTHONPATH=. python -m tests.benchmark_docclean /путь/к/docclean [--profile strict|basic|full] [--json]
 """
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def cases(root: Path) -> list[tuple[str, Path, list[str], list[str]]]:
 
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    profile = "basic" if "--profile" in sys.argv and sys.argv[sys.argv.index("--profile") + 1] == "basic" else "strict"
+    profile = sys.argv[sys.argv.index("--profile") + 1] if "--profile" in sys.argv else "strict"
     if not args:
         print(__doc__)
         return 2

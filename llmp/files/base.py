@@ -9,6 +9,8 @@ import re
 import selectors
 import subprocess
 import time
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -38,8 +40,8 @@ def php_int(value: Any) -> int:
 
 
 class FileProcessingException(RuntimeError):
-    """Код безопасен для журнала: no_file | upload_error | too_large | unsupported_type | signature_mismatch |
-    empty_content | content_too_large | ocr_required_unavailable | ocr_failed | tool_unavailable |
+    """Код безопасен для журнала: no_file | upload_error | too_large | unsupported_type | signature_mismatch | encrypted |
+    empty_content | content_too_large | ocr_required_unavailable | ocr_limit | ocr_failed | tool_unavailable |
     extraction_failed | storage_error."""
 
     def __init__(self, error_code: str, technical_message: str = ""):
@@ -52,11 +54,14 @@ class FileProcessingException(RuntimeError):
             "unsupported_type": "Этот тип файла не поддерживается.",
             "signature_mismatch": "Содержимое файла не соответствует его расширению.",
             "empty_content": "В файле нет текста (пустой файл или не удалось распознать содержимое) — запрос не отправлен.",
-            "content_too_large": "Текст файла слишком большой для отправки.",
+            "encrypted": "Документ защищён паролем. Снимите пароль, сохраните копию и загрузите её.",
+            "content_too_large": "Текст файла слишком большой для отправки. Оставьте нужные страницы или листы либо разделите файл на части.",
+            "ocr_limit": "В документе слишком много сканов для распознавания за один раз. Разделите файл на части или обратитесь к администратору.",
             "ocr_required_unavailable": "Файл содержит сканированные страницы, но распознавание текста (OCR) недоступно — запрос не отправлен.",
             "ocr_failed": "Не удалось надёжно распознать текст скана — запрос не отправлен.",
             "tool_unavailable": "Инструмент обработки этого типа файлов не установлен на сервере.",
-        }.get(self.error_code, "Не удалось обработать файл — запрос не отправлен.")
+        }.get(self.error_code, "Не удалось прочитать файл: он повреждён или устроен нестандартно. Откройте его, сохраните новую копию (или PDF) "
+                               "и загрузите её — запрос не отправлен.")
 
 
 @dataclass(frozen=True)
@@ -87,10 +92,15 @@ class StagedFile:
     work_dir: str
 
 
+# частоты русских букв, на тысячу
+_LETTERS = dict(zip("оеаинтсрвлкмдпуяыьгзбчйхжшюцщэфёъ", (110, 85, 80, 74, 67, 63, 55, 47, 45, 44, 35, 32, 30, 28, 26, 20, 19, 17, 17, 16, 16, 15, 12, 10, 9, 7, 6,
+                                                        5, 4, 3, 3, 1, .4)))
+
+
 class TextNormalizer:
     @staticmethod
     def to_utf8(raw: bytes) -> str:
-        """BOM UTF-8/UTF-16 учитываются, не-UTF-8 считается Windows-1251 (типичная кодировка корпоративных CSV/TXT)."""
+        """BOM учитываются; UTF-16 узнаётся и без BOM; остальное — Windows-1251, CP866 или KOI8-R, что больше похоже на русский текст."""
         return TextNormalizer.clean(TextNormalizer.to_utf8_raw(raw))
 
     @staticmethod
@@ -101,14 +111,35 @@ class TextNormalizer:
                 return raw[3:].decode("utf-8")
             except UnicodeDecodeError:
                 return ""   # PHP: preg_* с /u на битом UTF-8 даёт пустую строку
+        for bom, encoding in ((b"\xff\xfe\0\0", "utf-32"), (b"\0\0\xfe\xff", "utf-32")):
+            if raw.startswith(bom):
+                return raw.decode(encoding, errors="replace")
         if raw.startswith(b"\xff\xfe"):
             return raw[2:].decode("utf-16-le", errors="replace")
         if raw.startswith(b"\xfe\xff"):
             return raw[2:].decode("utf-16-be", errors="replace")
+        sample = raw[:4096]
+        for high, encoding in ((sample[1::2], "utf-16-le"), (sample[0::2], "utf-16-be")):
+            # старший байт латиницы — 0, кириллицы — 4
+            if len(sample) >= 4 and sample.count(0) and high.count(0) + high.count(4) >= len(high) * 0.9:
+                return raw.decode(encoding, errors="replace")
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError:
-            return raw.decode("cp1251", errors="replace")
+            # koi8-r сегодня редкость: выбирается только с запасом
+            texts = {e: raw.decode(e, errors="replace") for e in ("cp1251", "cp866", "koi8-r")}
+            return texts[max(texts, key=lambda e: TextNormalizer._russian(texts[e]) - 3 * (e == "koi8-r"))]
+
+    @staticmethod
+    def _russian(text: str) -> float:
+        """Насколько похоже на русский текст: сумма логарифмов частот букв (в чужой кодировке на месте частых букв редкие или
+        псевдографика). Регистр решает мало: в cp1251 и koi8-r он взаимно обратный, а документы бывают и целиком прописными."""
+        sample = text[:65536]
+        score = -3.0 * len(re.findall(r"[а-яё][А-ЯЁ]", sample))
+        for char, n in Counter(sample).items():
+            if char > "\x7f" and char not in "№«»—–…“”\xa0":
+                score += n * (math.log(_LETTERS.get(char.lower(), 0.1)) + 0.05 * char.islower())
+        return score
 
     @staticmethod
     def clean(text: str) -> str:
@@ -127,14 +158,14 @@ class ProcessRunner:
     """Запуск локальных утилит без shell: аргументы списком, таймаут и предел объёма вывода."""
 
     @staticmethod
-    def run(command: list[str], timeout_seconds: int, max_output_bytes: int = 32 * 1024 * 1024) -> dict:
+    def run(command: list[str], timeout_seconds: int, max_output_bytes: int = 32 * 1024 * 1024, cwd: str | None = None) -> dict:
         binary = command[0] if command else ""
         if not ProcessRunner.is_executable(binary):
             raise FileProcessingException("tool_unavailable", "Инструмент недоступен: " + binary)
         name = os.path.basename(binary)
         try:
             proc = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    env={"LC_ALL": "C.UTF-8", "OMP_THREAD_LIMIT": "1"}, close_fds=True)
+                                    env={"LC_ALL": "C.UTF-8", "OMP_THREAD_LIMIT": "1"}, close_fds=True, cwd=cwd)
         except OSError:
             raise FileProcessingException("extraction_failed", "Не удалось запустить " + name) from None
         stdout, stderr = bytearray(), bytearray()
@@ -189,13 +220,31 @@ class OcrEngine:
     def assert_within_limit(self, images: int) -> None:
         """Тот же предел, что для страниц PDF: тысячи мелких картинок иначе заняли бы воркер на минуты."""
         if images > max(1, php_int(self.settings.get("ocr_max_pages"))):
-            raise FileProcessingException("content_too_large", f"Слишком много изображений для OCR: {images}")
+            raise FileProcessingException("ocr_limit", f"Слишком много изображений для OCR: {images}")
+
+    @staticmethod
+    def parallel(function, items: list) -> list:
+        """Страницы независимы, tesseract однопоточный: несколько сразу, но не больше половины ядер — сервер общий."""
+        with ThreadPoolExecutor(min(4, max(1, (os.cpu_count() or 2) // 2))) as pool:
+            return list(pool.map(function, items))
+
+    def recognize_many(self, image_paths: list[str]) -> tuple[list[str], int]:
+        """(непустые тексты по порядку, сколько изображений распознать не удалось)."""
+        def one(path: str) -> str | None:
+            try:
+                return self.recognize(path)
+            except FileProcessingException:
+                return None
+
+        texts = self.parallel(one, image_paths)
+        return [t for t in texts if t], texts.count(None)
 
     def recognize(self, image_path: str) -> str:
         if not self.is_available():
             raise FileProcessingException("ocr_required_unavailable", "OCR отключён или tesseract не найден.")
         result = ProcessRunner.run(
-            [self.settings.get("tesseract_path"), image_path, "stdout", "-l", self.settings.get("ocr_languages")],
+            [self.settings.get("tesseract_path"), image_path, "stdout", "-l", self.settings.get("ocr_languages"),
+             "--psm", "1"],   # с определением ориентации: сканы и фото бывают повёрнуты
             max(5, php_int(self.settings.get("tool_timeout"))),
         )
         if result["exit"] != 0:

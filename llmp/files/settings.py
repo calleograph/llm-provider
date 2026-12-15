@@ -15,10 +15,12 @@ DEFAULTS = {
     "max_extracted_chars": "200000",
     "ocr_enabled": "1",
     "ocr_languages": "rus+eng",
-    "ocr_max_pages": "30",
+    "ocr_max_pages": "100",
     "tesseract_path": "/usr/bin/tesseract",
     "pdftotext_path": "/usr/bin/pdftotext",
     "pdftoppm_path": "/usr/bin/pdftoppm",
+    "pdfimages_path": "/usr/bin/pdfimages",
+    "antiword_path": "/usr/bin/antiword",
     "catdoc_path": "/usr/bin/catdoc",
     "tool_timeout": "120",
 }

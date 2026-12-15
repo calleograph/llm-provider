@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from .engine import PROFILES, Policy, Term
 
-PROFILE_TITLES = {"basic": "Базовый", "strict": "Строгий", "custom": "Настраиваемый"}
+PROFILE_TITLES = {"basic": "Базовый", "strict": "Строгий", "full": "Полный", "custom": "Настраиваемый"}
 
 
 def build_policy(cfg, profile: str) -> Policy:
@@ -13,6 +13,8 @@ def build_policy(cfg, profile: str) -> Policy:
     if profile == "custom":
         actions = {**PROFILES["basic"]["actions"], **(cfg.custom_actions or {})}
         return Policy(actions=actions, person_format=cfg.custom_person_format, org_scope=cfg.custom_org_scope, **common)
+    if profile == "full":                        # действия строгого профиля + каталог правил DocClean и все поля ключей и токенов
+        return Policy.from_profile("strict", use_faceless=True, **common)
     return Policy.from_profile(profile if profile in PROFILES else "basic", **common)
 
 

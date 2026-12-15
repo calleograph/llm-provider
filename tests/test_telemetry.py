@@ -228,6 +228,27 @@ def test_rules_crud_validation_and_rescan(conn, var_dir):
     assert '<mark class="hl-dlp hl-sev-3"' in test and "Пароли, ключи и токены доступа" in test
 
 
+def test_rescan_scans_outside_the_lock_and_repeats_after_a_rule_change(conn, monkeypatch):
+    """Тексты проверяются без блокировки БД; правило изменилось во время проверки — порция проверяется заново."""
+    from llmp.chat import dlp
+    ids = [record(conn, f"Проект Альбатрос {i}") for i in range(3)]
+    conn.execute("INSERT INTO dlp_rules (name, kind, pattern, severity, is_enabled, position, created_at, updated_at) "
+                 "VALUES ('Имя', 'words', 'альбатрос', 2, 1, 0, 'x', 'x')")
+    t, scan, calls = Telemetry(conn), dlp.scan, []
+
+    def spy(rules, text):
+        assert not conn.in_transaction
+        if not calls:
+            conn.execute("UPDATE dlp_rules SET severity = 3, updated_at = 'y' WHERE name = 'Имя'")
+        calls.append(1)
+        return scan(rules, text)
+    monkeypatch.setattr(dlp, "scan", spy)
+    assert t.rescan_start(0) == 3
+    t.rescan_step(batch=2)
+    assert t.rescan_remaining() == 0
+    assert [conn.execute("SELECT dlp_severity FROM llm_outbound WHERE id = ?", (i,)).fetchone()[0] for i in ids] == [3, 3, 3]
+
+
 def test_purge_removes_index_and_hits(conn):
     rid = record(conn, "коммерческая тайна")
     conn.execute("UPDATE llm_outbound SET created_at = '2000-01-01T00:00:00+00:00'")

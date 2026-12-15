@@ -56,14 +56,17 @@ EXACT: list[tuple[str, str]] = [
     ("mailgun_key", r"\bkey-[a-f0-9]{32}\b"),
     ("jwt", r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"),
     ("url_credentials", r"\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@]{0,64}:(?P<v>[^\s/@]{1,128})@[^\s]+"),
-    ("curl_user", r"(?:curl|wget)\b[^\n]*?\s(?:-u|--user)\s+[\"']?[^\s:\"']+:(?P<v>[^\s\"']+)"),
+    ("curl_user", r"(?:curl|wget)\b[^\n]{0,2000}?\s(?:-u|--user)\s+[\"']?[^\s:\"']+:(?P<v>[^\s\"']+)"),
     ("provider_token", r"(?i)\b(?:twilio|jenkins|sendgrid|hugging\s?face|gitlab(?:\s+runner)?|azure(?:\s+devops)?(?:\s+pat)?|github|slack|stripe|openai|anthropic|vault|telegram(?:\s+bot)?|discord|npm|docker(?:\s+hub)?|yandex|cloudflare|mailgun|pat)"
-                       r"(?:\s+(?:api\s+)?(?:token|key|pat|секрет|ключ|токен))?\s*[:=—-]?\s*(?P<v>(?=[\w.-]*[\d_])(?=[\w.-]*[A-Za-z])[A-Za-z0-9][\w.-]{11,})"),
+                       r"(?:\s+(?:api\s+)?(?:token|key|pat|секрет|ключ|токен))?\s{0,8}[:=—-]?\s{0,8}(?P<v>(?=[\w.-]{0,256}[\d_])(?=[\w.-]{0,256}[A-Za-z])[A-Za-z0-9][\w.-]{11,})"),
     ("db_conn_password", r"(?i)\b(?:password|pwd)\s*=\s*(?P<v>[^;\s'\"]{1,128})(?=;|\s|$|['\"])"),
     ("basic_auth", r"(?i)\bAuthorization\s*:\s*Basic\s+(?P<v>[A-Za-z0-9+/=]{8,})"),
     ("bearer", r"(?i)\b(?:Authorization\s*:\s*)?Bearer\s+(?P<v>[A-Za-z0-9._~+/=-]{16,})"),
-    ("otpauth", r"otpauth://[^\s]*secret=(?P<v>[A-Z2-7]{16,64})"),
+    ("otpauth", r"otpauth://[^\s]{0,512}secret=(?P<v>[A-Z2-7]{16,64})"),
     ("session_cookie", r"(?i)\b(?:PHPSESSID|JSESSIONID|connect\.sid|session_?id|[a-z0-9_]+_session)\s*[=:]\s*(?P<v>[A-Za-z0-9%._-]{16,})"),
+    # «PIN 4821», «Новый PIN для терминала — 7730», «код подтверждения 552901»: короткий код без двоеточия
+    ("pin_code", r"(?i)(?<![\w-])(?:pin(?:[ -]?code)?|пин(?:[ -]?код\w*)?|cvv2?|cvc2?|код\w*\s+(?:доступа|подтверждения|из\s+(?:смс|sms))|одноразов\w+\s+код\w*|(?:sms|смс)[ -]?код\w*)"
+                 r"(?:\s{1,8}[а-яёa-z]{1,20}){0,3}\s{0,8}[:=—-]?\s{0,8}(?P<v>\d{3,8})(?![\d.,:/]?\d)"),
 ]
 
 # --- 2. контекст: ключевое слово, разделитель, значение (без пробелов; кавычки — снимаются)
@@ -74,11 +77,12 @@ CONTEXT = re.compile(
 # заглушки из документации и шаблонов (<token>, ${TOKEN}, %PASSWORD%, {{SECRET}}, YOUR_KEY, example-secret, ***) — не секрет
 _PLACEHOLDER = re.compile(r"(?i)^(?:<[^<>]{1,60}>|\$\{[\w.-]{1,60}\}|%[\w]{1,60}%|\{\{\s*[\w.]{1,60}\s*\}\}|your[_-][\w-]*|example[_-][\w-]*|changeme|\.{2,}|…|x{3,}|\*{3,})$")
 _STOP_VALUES = {"не", "нет", "none", "null", "true", "false", "отсутствует", "пустой", "скрыт", "изменён", "изменен", "сменить", "указан", "задан", "был",
-                "будет", "у", "от", "для", "на", "в", "по", "из", "такой", "этот", "тот", "он", "она", "надо", "нужно", "нужен", "нужна", "сбросить", "менять"}
+                "будет", "у", "от", "для", "на", "в", "по", "из", "такой", "этот", "тот", "он", "она", "надо", "нужно", "нужен", "нужна", "сбросить", "менять",
+                "string", "str", "int", "bool", "boolean", "number", "varchar"}                  # типы в коде: password: string
 
 # --- 3. энтропия: случайная строка рядом с маркерной фразой
-# ключевое слово, до четырёх слов, затем значение, похожее на пароль (буквы и цифры или спецсимволы): «пароль администратора стенда P@ssw0rd-1»
-NEAR = re.compile(r"(?i)(?<![\w-])(?:парол[ьяеюи]\w*|password|passwd|pwd|passphrase|pass|секрет\w*|secret|токен\w*|token|api[\s_-]?key)(?:\s+[а-яёa-z]{1,20}\b){0,5}(?:\s*\([^)\n]{0,30}\))?\s*[.…]*\s*[:=—-]?\s*[«\"']?(?<![^\s:=—«\"'-])(?P<v>(?=[^\s\"'»]*\d)(?=[^\s\"'»]*[A-Za-zА-Яа-яЁё])[^\s\"'»,;]{6,128})")
+# ключевое слово, до четырёх слов, затем значение, похожее на пароль (буквы и цифры или спецсимволы): упоминание пароля администратора
+NEAR = re.compile(r"(?i)(?<![\w-])(?:парол[ьяеюи]\w*|password|passwd|pwd|passphrase|pass|секрет\w*|secret|токен\w*|token|api[\s_-]?key)(?:\s{1,8}[а-яёa-z]{1,20}\b){0,5}(?:\s{0,8}\([^)\n]{0,30}\))?\s{0,8}[.…]{0,8}\s{0,8}[:=—-]?\s{0,8}[«\"']?(?<![^\s:=—«\"'-])(?P<v>(?=[^\s\"'»]{0,256}\d)(?=[^\s\"'»]{0,256}[A-Za-zА-Яа-яЁё])[^\s\"'»,;]{6,128})")
 _MARKER = re.compile(r"(?i)(?:временн\w+ ключ|одноразов\w+ (?:ключ|код|пароль)|diagnostic key|one-?time|резервн\w+ код|recovery code|backup code)")
 _TOKENISH = re.compile(r"[A-Za-z0-9_+/=-]{16,}")
 
@@ -168,6 +172,17 @@ PAIR = re.compile(rf"(?i)(?<![\w-])(?P<k1>{_IDENT})\s*(?P<d>[/|;,])\s*(?P<k2>{_I
 STRUCT_1C = re.compile(r"(?i)Новый\s+(?:Структура|Structure)\s*\(\s*\"(?P<keys>[^\"\n]+)\"\s*,(?P<rest>[^)\n]*)\)")
 CONN_1C = re.compile(r"(?i)Новый\s+(?:HTTPСоединение|HTTPConnection|FTPСоединение|FTPConnection)\s*\((?P<args>[^)]{0,400})\)")
 _LIT = re.compile(r"\"([^\"\n]*)\"")
+# «Вход: ivanov_a : Qwerty2024!», «доступ petrov / Spring#2025», «admin:P@ssw0rd123»: логин без имени поля после слова-метки или типовой служебный логин
+_ACCOUNT_PAIR = re.compile(
+    r"(?i)(?:(?<![\w-])(?:вход|доступ|уч[её]тн\w*\s+(?:запис\w*|данн\w*)|уч[её]тк\w*|уз|креды|credentials?|creds|account|login)\s*[:—-]?\s*(?P<v1>(?=[\w.@\\-]{0,63}[A-Za-z0-9])[\w.@\\-]{2,64})"
+    r"|(?<![\w/:@.\\-])(?P<u1>admin|administrator|root|sa|postgres|guest|user|svc[_-][\w.-]{1,40}))"
+    r"[ \t]{0,8}[:/|][ \t]{0,8}(?![/\"'«])(?P<v2>[^\s,;]{6,128})")
+# не пароль: ссылка, путь, тег образа («postgres:16-alpine»), строка /etc/passwd
+_PATH_OR_TAG = re.compile(r"(?i:[a-z][\w+.-]{0,20}://)|[\w.~-]*(?:/[\w.:~-]+){2,}/?$|[a-z_.~-]+/[a-z_.~-]+$|\d{2,5}/|\d{1,3}(?:\.\d+)*(?:-[a-z][a-z0-9.]*)+$|x?:\d+:\d+:")
+
+
+def _password_like(v: str) -> bool:
+    return bool(re.search(r"[A-Za-zА-Яа-яЁё]", v) and re.search(r"\d|[^\w.-]", v)) and not v.startswith("[") and not _PLACEHOLDER.match(v)
 
 
 def _val(m: re.Match) -> tuple[int, int, str] | None:
@@ -213,8 +228,19 @@ def credentials(text: str) -> list[Found]:
                 if lit:
                     s0 = m.start("args") + args[i].start() + lit.start(1)
                     add(s0, s0 + len(lit.group(1)), kind, "onec_connection")
-    pairs = [f for f in out if f.rule == "credential_pair"]
-    out = [f for f in out if f.rule != "named_field" or not any(f.start < g.end and g.start < f.end for g in pairs)]
+    for m in _ACCOUNT_PAIR.finditer(text):
+        v = m.group("v2").rstrip(".:)")
+        glued = m.group("u1") and text[m.end("u1"):m.start("v2")] == "/"        # «admin/Qwerty1» — пароль, «admin/settings2» — путь
+        # «user: ivanov2», «user: CORP\\ivanov», «user: a@example.com» — обычное поле учётной записи, «user:Qw1!ty» — пара
+        field = (m.group("u1") or "").lower() == "user" and (v == v.lower() or re.search(r"\\|@[\w-]+\.", v))
+        if _password_like(v) and not _PATH_OR_TAG.match(v) and not (glued and v == v.lower()) and not field:
+            login = "v1" if m.group("v1") else "u1"
+            add(m.start(login), m.end(login), "login", "account_pair")
+            add(m.start("v2"), m.start("v2") + len(v), "secret", "account_pair")
+    pairs = [f for f in out if f.rule in ("credential_pair", "account_pair")]
+    # поле целиком секретно («apiToken: "svc/abc 123"») — пара внутри него не сужает скрываемое
+    out = [f for f in out if f.rule != "named_field" or not any(f.start < g.end and g.start < f.end for g in pairs
+                                                              if not (f.category == "secret" and f.start <= g.start and g.end <= f.end))]
     out += _tables(text)
     return out
 
@@ -229,7 +255,7 @@ def _tables(text: str) -> list[Found]:
             cells = list(re.finditer(r"[^|]+", line))
             for a, b in zip(cells, cells[1:]):
                 label = a.group(0).strip()
-                kind = "secret" if len(label) <= 40 and not re.search(r"[=:]", label) and re.search(r"(?i)парол|password|passwd|\bpwd\b|токен|token|api[ -]?key|ключ|secret|секрет", label) else ""
+                kind = "secret" if len(label) <= 40 and not re.search(r"[=:]", label) and re.search(r"(?i)парол|password|passwd|\bpwd\b|токен|token|api[ -]?key|ключ(?!ев)|secret(?!ar)|секрет(?!ар)", label) else ""
                 v = b.group(0).strip()
                 if kind and " " not in v and "=" not in v and is_value(v):
                     s0 = start + b.start() + b.group(0).index(v)
@@ -255,7 +281,8 @@ def _tables(text: str) -> list[Found]:
 
 _LAT2CYR = str.maketrans("aceopxyuAEOPCTHBKMX", "асеорхуиАЕОРСТНВКМХ")
 _CYR2LAT = str.maketrans("асеорхуАЕОРСТНВКМХ", "aceopxyAEOPCTHBKMX")
-_MIXED = re.compile(r"[A-Za-zА-Яа-яЁё]+")
+# English and Russian words written in a single alphabet need no normalization.
+_MIXED = re.compile(r"(?<![A-Za-zА-Яа-яЁё])(?:[A-Za-z]+[А-Яа-яЁё]|[А-Яа-яЁё]+[A-Za-z])[A-Za-zА-Яа-яЁё]*")
 
 
 def shadow(text: str) -> str:
@@ -264,8 +291,6 @@ def shadow(text: str) -> str:
     def fix(m: re.Match) -> str:
         w = m.group(0)
         lat = sum(c < "\u0400" for c in w)
-        if not lat or lat == len(w):
-            return w
         if re.search(r"[A-Z]{2,}[А-ЯЁа-яё]|[А-ЯЁ]{2,}[A-Za-z]|[а-яё][A-Z]{2,}|[a-z][А-ЯЁ]{2,}", w):
             return w                                            # слитная аббревиатура (HTTPПароль, APIКлюч, КлючAPI) — не подмена букв
         return w.translate(_LAT2CYR if lat * 2 < len(w) else _CYR2LAT)
@@ -276,12 +301,17 @@ def find_secrets(text: str) -> list[Found]:
     return [_whole(text, f) for f in _find(shadow(text))]
 
 
+_PREPOSITION = re.compile(r"(?i)(?<!\w)(?:в|во|за|до|с|со|к|на|от|из|для|по|у|о|об)\s+$")
+
+
 def _find(text: str) -> list[Found]:
     out: list[Found] = []
     for rid, rx in _EXACT:
         for m in rx.finditer(text):
             if "v" in rx.groupindex and m.group("v") is not None:
                 v = m.group("v").rstrip(".,")
+                if rid == "pin_code" and _PREPOSITION.search(text[max(0, m.start("v") - 8):m.start("v")]):
+                    continue                  # «код подтверждения придёт в 2025 году», «PIN нужен для 500 карт» — не код
                 if v.startswith("[") or _PLACEHOLDER.match(v):
                     continue                  # метка уже выполненной замены («password=[секрет удалён]»)
                 out.append(Found(m.start("v"), m.start("v") + len(v), "secret", rid))
@@ -303,3 +333,142 @@ def _find(text: str) -> list[Found]:
         if t and _random_looking(t.group(0)):
             out.append(Found(m.end() + t.start(), m.end() + t.end(), "secret", "entropy_near_marker"))
     return out
+
+
+# Ticket fields can contain short PINs, ordinary passphrases and YAML block scalars.
+_FIELD = re.compile(
+    r"""(?ix)(?<!\w)["']?(?: (?:new[_-]?|temp(?:orary)?[_-]?|db[_-]?)?pass(?:word|wd|phrase)
+    | pwd | (?:client|app|shared)[_-]?secret | secret | (?:api|access|refresh|auth|session)[ _-]?(?:key|token)
+    | (?:license|licence|product|private|signing|encryption|activation|shared)[ _-]?key
+    | (?:secret|credential)[ _-]?value | api[ _-]?credential | credential
+    | key | token | otp | totp | pin(?:[ -]?code)? | cvv | пароль(?:[ \t]+(?:к|от|для)[ \t]+[\w.-]+)?
+    | (?:одноразовый|временный|резервный)[ \t]+код | (?:пин[ -]?код|код[ \t]+(?:доступа|подтверждения))
+    | секрет(?:ный[ \t]+ключ)? | токен | (?:лицензионный|приватный|закрытый|секретный)[ \t]+ключ
+    | ключ(?:[ \t]+(?:доступа|api|апи|шифрования|подписи|активации|лицензии))? )["']?[ \t]*[:=][ \t]*"""
+)
+# поля, где значение — секрет и без внешних признаков: пароли и короткие коды (в отличие от key/token/ключ, обычных в коде и тексте)
+_STRONG_FIELD = re.compile(r"(?i)pass|pwd|парол|otp|pin|пин|cvv|код")
+_QUOTED = re.compile(r'''"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|«[^»]*»''')
+_REDACTED = "[секрет удалён]"
+_BLOCK = re.compile(r"\s*(?:([|>][+-]?\d?)\s*)?")
+_NUMBER = re.compile(r"\d+(?=\s*[,}])")
+_DELIMITER = re.compile(r"""\t|[;&,](?=\s*["']?[\w.-]{1,64}["']?\s*[:=])""")
+_BLANK = re.compile(r"\s*")
+
+
+def explicit_fields(text):
+    import json
+
+    pos = line_end = 0
+    while match := _FIELD.search(text, pos):
+        start = match.end()
+        # A compact JSON export can have thousands of fields on one line.
+        if start > line_end:
+            line_end = text.find("\n", start)
+            if line_end < 0:
+                line_end = len(text)
+        end = line_end
+        if block := _BLOCK.fullmatch(text, start, end):
+            parent = text[text.rfind("\n", 0, match.start()) + 1:match.start()]
+            indent = len(parent) - len(parent.lstrip(" \t"))
+            first = end + 1
+            while end < len(text):
+                stop = text.find("\n", end + 1)
+                stop = len(text) if stop < 0 else stop
+                following = text[end + 1:stop]
+                if following.strip() and len(following) - len(following.lstrip(" \t")) <= indent:
+                    if end + 1 == first and not block[1]:
+                        end = stop
+                    break
+                end = stop
+        elif text[start] in ('"', "'", '«') and (quoted := _QUOTED.match(text, start)):
+            start, end = start + 1, quoted.end() - 1
+        elif text.startswith(_REDACTED, start):
+            tail = start + len(_REDACTED)
+            if text.startswith((",", ";", "}", "\t"), tail) or _BLANK.fullmatch(text, tail, end):
+                end = tail
+        elif text[start] in '{[':
+            try:
+                _, end = json.JSONDecoder().raw_decode(text, start)
+            except (ValueError, RecursionError):
+                pass
+        elif text[start:start + 1].isdigit() and text[match.start():match.start() + 1] == '"':
+            number = _NUMBER.match(text, start, end)
+            if number:
+                end = number.end()
+        else:
+            # Retain distinct TSV columns, URL parameters and configuration fields.
+            delimiter = _DELIMITER.search(text, start, end)
+            if delimiter:
+                end = delimiter.start()
+        pos = max(match.end(), end)
+        while start < end and text[start].isspace():              # переводы строк вокруг значения остаются
+            start += 1
+        while start < end and text[end - 1].isspace():
+            end -= 1
+        if start < end and text[start:end] != _REDACTED:
+            yield Found(start, end, "secret", "ticket_field" if _STRONG_FIELD.search(match[0]) else "ticket_key")
+
+
+def field_secrets(text: str, everything: bool) -> list[Found]:
+    """Значения подписанных полей до конца строки: фразы-пароли, короткие PIN, блоки YAML. everything — профиль «Полный»: любое поле
+    ключа или токена и разорванные по строкам ключи в таблицах; иначе только поля паролей и кодов, если в них значение, а не фраза или код."""
+    found = list(explicit_fields(text))
+    if everything:
+        return found + [Found(s, e, "secret", "credential_cell") for group in credential_cells(text) for s, e in group]
+    out = []
+    for f in found:
+        v = text[f.start:f.end].strip()
+        short = v.startswith(("|", ">")) or len(v) <= 64 and len(v.split()) <= 4      # дальше по строке может идти обычный текст
+        at = f.start
+        while at > 0 and text[at - 1].isspace() and text[at - 1] != "\n":
+            at -= 1
+        if at > 0 and text[at - 1] == "\n" and not (len(v.split()) == 1 and (v.isdigit() or _password_like(v))):
+            continue                                                                  # пустое поле формы, ниже — обычный текст
+        if f.rule == "ticket_field" and short and "(" not in v and (is_value(v) or v.isdigit() and len(v) >= 3):
+            out.append(f)
+    return out
+
+
+_ROW_SECRET = re.compile(r"(?i)(?:\b(?:secret|password|token|credential|ключ|секрет|пароль|токен)\b|\b(?:api[ _-]?key|key\s*[:=]))")
+_OPAQUE_CELL = re.compile(r"(?<!\S)(?:(?:[\w.-]{1,50})=)?(?P<v>[A-Za-z0-9][A-Za-z0-9_+./=-]{7,})(?=\s|$)")
+_CONTINUED = re.compile(r"[A-Za-z0-9_+/=-]{4,}(?=\s|$)")
+_LINE_BREAK = re.compile(r"\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _line_ranges(text, start=0):
+    for ending in _LINE_BREAK.finditer(text, start):
+        yield start, ending.end()
+        start = ending.end()
+    if start < len(text):
+        yield start, len(text)
+
+
+def credential_cells(text):
+    """Find credential values in text-column exports, including continuations in the same physical column."""
+    for start, end in _line_ranges(text):
+        if not _ROW_SECRET.search(text, start, end):
+            continue
+        line = text[start:end]
+        for cell in _OPAQUE_CELL.finditer(line):
+            value = cell["v"]
+            assigned = cell.start("v") != cell.start() and _FIELD.fullmatch(line[cell.start():cell.start("v")])
+            if not assigned and not (len(value) >= 16 and re.search(r"[a-z]", value, re.I) and re.search(r"\d", value)):
+                continue
+            spans = [(start + cell.start("v"), start + cell.end("v"))]
+            column = cell.start()
+            for next_start, next_end in _line_ranges(text, end):
+                following = text[next_start:next_end]
+                if len(following) <= column or (column and not following[:column].isspace()) or _ROW_SECRET.search(following):
+                    break
+                tail = _CONTINUED.match(following, column)
+                if not tail:
+                    break
+                # A continuation can consist entirely of digits or letters. For
+                # such ambiguous words require a complete cell (possibly the sole column).
+                rest = following[tail.end():].rstrip("\r\n")
+                if tail[0].isalnum() and (tail[0].isalpha() or tail[0].isdigit()):
+                    if rest.strip() and not re.match(r"(?: {2,}|\t)", rest):
+                        break
+                spans.append((next_start + tail.start(), next_start + tail.end()))
+            yield spans

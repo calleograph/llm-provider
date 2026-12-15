@@ -129,7 +129,7 @@ class ChatService:
         # Локальное извлечение всех вложений, затем текст и вложения — ОДНИМ вызовом (одна сессия замен). Без
         # обезличивания — только маскирование секретов, тоже одним вызовом.
         label = "extracted_unanonymized" if skip_anonymization else "extracted"
-        files = [self._extract_upload(user, ip, u, label) for u in uploads]
+        files = [self._extract_upload(user, ip, u, label, named=len(uploads) > 1) for u in uploads]
         parts = [text, *[f.raw for f in files]]
         batch = self._mask_secrets(user, ip, parts) if skip_anonymization else \
             self._anonymize_parts(user, ip, parts, "message" if not files else "message_files")
@@ -292,8 +292,9 @@ class ChatService:
         file.content, file.raw = self._anonymize(user, ip, file.raw, "file"), None
         return file
 
-    def _extract_upload(self, user: ChatUser, ip: str, upload: dict, result_label: str) -> _File:
-        """Локальное извлечение текста вложения без внешних сервисов; исходный текст — только в памяти запроса."""
+    def _extract_upload(self, user: ChatUser, ip: str, upload: dict, result_label: str, named: bool = False) -> _File:
+        """Локальное извлечение текста вложения без внешних сервисов; исходный текст — только в памяти запроса.
+        named — назвать файл в ошибке (вложений несколько); имя видит только отправитель, в журналы оно не идёт."""
         extension, fields = self._upload_meta(upload)
         try:
             self._check_upload_error(upload)
@@ -304,7 +305,8 @@ class ChatService:
             })
         except FileProcessingException as e:
             self.events.user(ip, user.log_name(), _E.OP_FILE, "FILE_UPLOAD_FAILED", {**fields, "reason": e.error_code})
-            raise ChatException("file_" + e.error_code, e.user_message(), 422) from None
+            name = f"«{str(upload['name'])[:120]}»: " if named else ""
+            raise ChatException("file_" + e.error_code, name + e.user_message(), 422) from None
         return _File(extension, int(upload["size"]), raw=file.text)
 
     # ---- обезличивание ----

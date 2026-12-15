@@ -123,6 +123,7 @@
   }
 
   function toast(message, code) {
+    if (els.messages.hidden) { showStatusToast(message, 'error'); return; }   // открыт проект или «Управление данными» — лента не видна
     addMessage({ role: 'error', content: message, code: code });
   }
 
@@ -1027,6 +1028,9 @@
     }
   }
 
+  // Номер экрана: меняется при переходе. Ответ, пришедший после перехода, не подменяет открытый экран.
+  var viewNo = 0;
+
   function showChatView() {
     els.projectView.hidden = true;
     els.dataManagerView.hidden = true;
@@ -1069,6 +1073,7 @@
 
   function newConversation(projectId) {
     convPrefs = { style: null, instructions: '' };
+    viewNo++;
     state.currentId = null;
     state.currentProjectId = projectId || null;
     state.projectData = null;
@@ -1155,6 +1160,7 @@
   function openProject(id) {
     closeMenu();
     request('GET', 'project', null, '&id=' + encodeURIComponent(id)).then(function (data) {
+      viewNo++;
       state.currentId = null;
       state.currentProjectId = id;
       state.projectData = data;
@@ -1450,7 +1456,7 @@
     button.disabled = true;
     button.textContent = 'Обработка и обезличивание…';
     request('POST', 'project_source_add', body).then(function (data) {
-      state.projectData.sources.push(data.source);
+      if (state.projectData) state.projectData.sources.push(data.source);
       els.sourceTitle.value = '';
       els.sourceText.value = '';
       els.sourceFile.value = '';
@@ -1516,7 +1522,11 @@
 
   function openDataManager() {
     closeMenu();
+    viewNo++;
     state.currentId = null;
+    state.currentProjectId = null;
+    state.projectData = null;
+    clearMessages();
     els.projectView.hidden = true;
     els.messages.hidden = true;
     els.dataManagerView.hidden = false;
@@ -1769,7 +1779,8 @@
     }
 
     var fromProjectView = !els.projectView.hidden;
-    if (fromProjectView) showChatView();
+    showChatView();
+    var view = viewNo;
 
     var skipAnonymization = !!(els.skipAnonToggle && els.skipAnonToggle.checked);
     var body = form({
@@ -1795,17 +1806,21 @@
       autosize();
       clearFiles();
       if (els.skipAnonToggle) els.skipAnonToggle.checked = false;
-      addMessage(data.user_message);
-      addMessage(data.assistant_message);
       renderUsage(data.usage);
       renderStorage(data.storage);
 
       var c = data.conversation;
-      state.currentId = c.id;
-      state.budget = { spent: c.tokens_spent || 0, limit: c.token_limit || 0 };
-      state.currentProjectId = c.project_id;
-      state.projectData = null;
-      setHeader(c.title, c.project_id);
+      if (view === viewNo) {
+        addMessage(data.user_message);
+        addMessage(data.assistant_message);
+        state.currentId = c.id;
+        state.budget = { spent: c.tokens_spent || 0, limit: c.token_limit || 0 };
+        state.currentProjectId = c.project_id;
+        state.projectData = null;
+        setHeader(c.title, c.project_id);
+      } else {
+        showStatusToast('Ответ получен — он в чате «' + c.title + '».');
+      }
       var existing = conversationById(c.id);
       state.conversations = state.conversations.filter(function (x) { return x.id !== c.id; });
       state.conversations.unshift({
@@ -1816,7 +1831,7 @@
     }).catch(function (error) {
       // Исходный текст остаётся в поле ввода — его можно отправить повторно.
       pending.remove();
-      if (fromProjectView) setHeader('', state.currentProjectId);
+      if (fromProjectView && view === viewNo) setHeader('', state.currentProjectId);
       if (error.code === 'chat_limit' && state.currentId && state.budget) { state.budget.spent = Math.max(state.budget.spent, state.budget.limit); renderBudget(); }
       toast(error.message, error.code);
     }).finally(function () {

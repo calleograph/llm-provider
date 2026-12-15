@@ -86,7 +86,7 @@ def instrument() -> None:
     wrap(names, "ner_spans", "ner+morph(ner_spans)")
     wrap(engine.Anonymizer, "_people", "people")
     wrap(engine.Anonymizer, "_verify", "engine_verify")
-    wrap(svc, "independent_check", "independent_check")
+    wrap(svc, "independent_findings", "independent_check")
     m = names.morph()
     wrap(m, "parse", "morph.parse")   # вложено в другие этапы — показывает долю морфологии
     ner = names.models()[0]

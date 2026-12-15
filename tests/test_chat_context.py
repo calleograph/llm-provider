@@ -221,3 +221,10 @@ def test_project_state_is_updated_only_for_owner(conn):
     assert svc.update_project_state(USER, pid, "Сводка", 1, {}) is True
     from llmp.chat import ProjectRepository
     assert ProjectRepository(conn).context_parts(pid, "ivanov@corp.local")["state"] == "## Резюме работы\nИдёт"
+
+    def cleared_meanwhile(*a, **k):
+        conn.execute("UPDATE llm_projects SET state_z = NULL WHERE id = ?", (pid,))
+        return _Result("устаревшее", 5, 5)
+    svc.gateway.complete_with_failover = cleared_meanwhile
+    assert svc.update_project_state(USER, pid, "Сводка", 1, {}) is False, "память очистили, пока модель отвечала, — правка остаётся"
+    assert ProjectRepository(conn).context_parts(pid, "ivanov@corp.local")["state"] == ""

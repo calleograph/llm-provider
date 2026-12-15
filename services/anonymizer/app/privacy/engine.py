@@ -2,7 +2,7 @@
 
 Одна сессия (Anonymizer) — одна встреча или один документ лаборатории: замены согласованы внутри сессии (одно лицо — одно обозначение,
 один сервер — «[сервер 1]» во всех фрагментах) и нигде не сохраняются; между встречами соответствие не переносится.
-Секреты маскируются всегда, независимо от профиля. После замены текст проверяется повторно: найденный секрет — ошибка (fail closed).
+Секреты маскируются всегда, независимо от профиля. Повторная проверка скрывает обнаруженные остаточные значения.
 В журнал попадают только категории и числа; исходный текст, найденные значения и таблица замен не пишутся.
 """
 from __future__ import annotations
@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 
 from . import names as nm
 from .patterns import find_structured
-from .guard import mask_secrets
-from .secrets import Found, find_secrets, shadow
+from . import faceless
+from .secrets import Found, field_secrets, find_secrets, shadow
+from .verify import OMISSION_WARNING, clean_residuals
 
 # ---------------------------------------------------------------------------------------------------- категории
 CATEGORIES: dict[str, str] = {
@@ -62,6 +63,7 @@ _LEGAL = re.compile(r"(?i)\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|НКО|ФГ
 
 
 _LAW_CODE = re.compile(r"^(?:ГК|ГПК|УК|УПК|НК|ТК|КоАП|АПК|ЖК|СК|БК|ЗК|КАС)(?:\s+РФ)?$")
+_TECHNICAL_ACRONYMS = {"ВКС", "ГИС", "ИСПДн", "КИИ", "СЗИ", "СКЗИ"}
 
 
 _PTOK = re.compile(r"[А-ЯЁ]\.|[А-ЯЁA-Zа-яёa-z]+(?:-[А-ЯЁA-Zа-яёa-z]+)*")
@@ -135,6 +137,8 @@ def _ner_plausible(text: str, s: int, e: int, cat: str) -> bool:
         return False                                    # ПолныеПрава, ТекущийПользователь — идентификатор из кода, а не имя
     if cat == "organization" and (re.search(r"[\d_]", span) and not re.search(r"[а-яё]", span) or re.fullmatch(r"[A-Z][A-Z ]+", span) and " " in span or _LAW_CODE.match(span)):
         return False
+    if cat == "organization" and span in _TECHNICAL_ACRONYMS:
+        return False
     if cat == "location" and re.fullmatch(r"РФ|Росси[яиюей]|Российск\w+\s+Федераци\w+", span):
         return False                                    # страна — общеизвестное место, а не сведения о человеке
     return True
@@ -166,6 +170,7 @@ class Policy:
     internal_domains: list[str] = field(default_factory=list)
     public_domains: list[str] = field(default_factory=list)
     use_ner: bool = True
+    use_faceless: bool = False
 
     @classmethod
     def from_profile(cls, name: str, **kw) -> "Policy":
@@ -196,6 +201,18 @@ class Result:
 
     def stats(self) -> dict[str, int]:
         return dict(Counter(r.category for r in self.replacements))
+
+    def remove_residuals(self, detect) -> bool:
+        corrected, findings, omitted = clean_residuals(self.text, detect)
+        if corrected == self.text:
+            return False
+        self.text = corrected
+        self.replacements.extend(Replacement(hit.start, hit.end, hit.category, hit.rule, original, replacement)
+                                 for hit, original, replacement in findings)
+        warning = OMISSION_WARNING if omitted else "Остаточные данные скрыты при дополнительной проверке."
+        if warning not in self.warnings:
+            self.warnings.append(warning)
+        return True
 
 
 _LEMMA_TOKEN = re.compile(r"[A-Za-zА-Яа-яЁё0-9]+(?:[-.][A-Za-zА-Яа-яЁё0-9]+)*")
@@ -231,7 +248,7 @@ class Anonymizer:
         self._counts: Counter = Counter()
         self._aliases: dict[int, str] = {}
         self._cyr: dict[tuple[int, int], str] = {}          # имя латиницей/прописными → кириллическая запись для разбора
-        self._seen: list[nm.NameParts] = []                 # подтверждённые лица сессии: повторное упоминание одной фамилией узнаётся
+        self._seen: dict[tuple[str, ...], nm.NameParts] = {} # подтверждённые лица сессии: повторное упоминание одной фамилией узнаётся
         self._why: dict[tuple[int, int], str] = {}          # основание, по которому кандидат признан человеком (для лаборатории)
         self._rejected: list[dict] = []                     # спорные кандидаты последней обработки: остались текстом (для лаборатории)
         self._orgs: list[Found] = []
@@ -282,8 +299,13 @@ class Anonymizer:
         """Непересекающиеся находки (с приоритетом категорий) и их тип для NER: [(находка, PER|ORG|LOC|'')]."""
         text = shadow(text)
         self._rejected, self._orgs = [], []
-        cands: list[tuple[Found, str]] = [(f, "") for f in find_secrets(text)]
-        cands += [(f, "") for f in find_structured(text, internal_domains=self.policy.internal_domains, public_domains=self.policy.public_domains)]
+        self._why.clear()
+        self._cyr.clear()
+        cands: list[tuple[Found, str]] = [(f, "") for f in find_secrets(text) + field_secrets(text, self.policy.use_faceless)]
+        cands += [(f, "") for f in find_structured(text, internal_domains=self.policy.internal_domains, public_domains=self.policy.public_domains)
+                  if f.rule != "ticket_id" or self.policy.use_faceless]          # номера заявок скрывает только «Полный»: по ним ведут разговор
+        if self.policy.use_faceless:
+            cands += [(f, "") for f in faceless.find(text)]
         toks = _forms(text, self.policy.use_ner) if self._term_lemmas else []
         cands += [(f, "") for f in self._dictionary(text, toks)]
         if self.policy.use_ner and any(self.policy.action(c) != "keep" for c in ("person", "organization", "location")):
@@ -303,6 +325,12 @@ class Anonymizer:
                 if cat == "organization" and self.policy.org_scope == "legal" and not _LEGAL.search(text[max(0, start - 6):end]):
                     continue
                 cands.append((Found(start, end, cat, "ner"), s.kind))
+            # A ticket may put a full name in a username field. Its first word alone
+            # would outrank the complete NER span and leave the surname in the output.
+            name_ends = dict(people)
+            cands = [(Found(f.start, name_ends[f.start], f.category, f.rule), kind)
+                     if f.category == "login" and name_ends.get(f.start, 0) > f.end else (f, kind)
+                     for f, kind in cands]
             lower = _lowercase_transcript(text)
             if lower:                                          # стенограмма без заглавных букв: кандидаты — слова, которые словарь считает частями имени
                 people += _lower_name_runs(text)
@@ -322,15 +350,17 @@ class Anonymizer:
                     cands.append((Found(s0, e0, "person", "name_caps"), "PER"))
         cands.sort(key=lambda c: (-PRIORITY.get(c[0].category, 0), -(c[0].end - c[0].start), c[0].start))
         taken: list[tuple[Found, str]] = []
+        occupied = bytearray(len(text))
         for f, k in cands:
             if f.start >= f.end or self.policy.action(f.category) == "keep":
                 continue
             if f.category != "secret" and self._is_exception(text, f.start, f.end):
                 continue
-            if any(f.start < g.end and g.start < f.end for g, _ in taken):
+            if occupied.find(b"\x01", f.start, f.end) != -1:
                 continue
             taken.append((f, k))
-        taken += self._repeats(text, taken)
+            occupied[f.start:f.end] = b"\x01" * (f.end - f.start)
+        taken += self._repeats(text, taken, occupied)
         return sorted(taken, key=lambda c: c[0].start)
 
     def _people(self, text: str, spans: list[tuple[int, int]], lower: bool = False) -> list[Found]:
@@ -382,11 +412,11 @@ class Anonymizer:
             else:
                 singles.append((s, e, words[0], parts))
                 continue
-            self._seen.append(parts)
+            self._seen[(*parts.key_parts(), parts.initials, parts.gender)] = parts
             self._why[(s, e)] = why
             out.append(Found(s, e, "person", "ner"))
         for s, e, w, parts in singles:                            # 2. одно слово
-            if self.roster.known(parts) is not None or any(nm.same_person(x, parts) for x in self._seen):
+            if self.roster.known(parts) is not None or any(nm.same_person(x, parts) for x in self._seen.values()):
                 why = "повторное упоминание подтверждённого лица"
             elif w[:1].islower():
                 if not (nm.name_is_top(w) and nm.name_score(w) >= 0.25 and nm.other_score(w) < 0.25):
@@ -402,7 +432,7 @@ class Anonymizer:
             else:
                 self._reject(text, s, e, "в начале реплики или предложения: слово чаще обычное, чем имя" if _sentence_start(text, s) else "слабые признаки имени")
                 continue
-            self._seen.append(parts)
+            self._seen[(*parts.key_parts(), parts.initials, parts.gender)] = parts
             self._why[(s, e)] = why
             out.append(Found(s, e, "person", "ner"))
         return out
@@ -455,40 +485,43 @@ class Anonymizer:
                 return (int(m.group(d)), mon, year) if 1 <= int(m.group(d)) <= 31 and 1 <= mon <= 12 else None
         return None
 
-    def _repeats(self, text: str, taken: list[tuple[Found, str]]) -> list[tuple[Found, str]]:
+    def _repeats(self, text: str, taken: list[tuple[Found, str]], occupied: bytearray) -> list[tuple[Found, str]]:
         """Значение, найденное в одном месте, заменяется везде, где оно повторяется без подсказки (таблица, CSV, пересказ);
         дата сразу после ФИО — дата рождения («Петрова Е.А., 07.11.1992»)."""
-        busy = [(f.start, f.end) for f, _ in taken]
-        free = lambda s, e: not any(s < b and a < e for a, b in busy)          # noqa: E731
+        def claim(start: int, end: int) -> bool:
+            if occupied.find(b"\x01", start, end) != -1:
+                return False
+            occupied[start:end] = b"\x01" * (end - start)
+            return True
         out: list[tuple[Found, str]] = []
         dates = [(m, self._date_key(m)) for m in self._DATE.finditer(text)]
         births = {k for m, k in dates if k and any(f.rule in ("birth_date", "issue_details") and f.start <= m.start() < f.end for f, _ in taken)}
         for m, k in dates:                       # та же дата рождения в другой записи (17/04/1986, 17041986, 17 апреля 1986) и дата сразу после ФИО
-            if not k or not free(m.start(), m.end()):
+            if not k or occupied.find(b"\x01", m.start(), m.end()) != -1:
                 continue
             near = k[2] <= 2012 and any(f.category == "person" and 0 <= m.start() - f.end <= 4 and re.fullmatch(r"[\s,;.]*", text[f.end:m.start()]) for f, _ in taken)
-            if k in births or near:
+            if (k in births or near) and claim(m.start(), m.end()):
                 out.append((Found(m.start(), m.end(), "id_number", "birth_date_repeat" if k in births else "birth_date_near_person"), ""))
-                busy.append((m.start(), m.end()))
         values = {text[f.start:f.end]: f.category for f, _ in taken if f.category not in ("person", "organization", "location", "money", "marker")}
-        for f, _ in taken:                       # логин из адреса почты: m.voronova@… → m.voronova в учётных записях и текстах
+        for f, _ in taken:                       # локальную часть адреса почты учитываем в последующих упоминаниях логина
             local = text[f.start:f.end].split("@")[0].strip() if f.category == "email" else ""
             if len(local) >= 5 and re.fullmatch(r"[A-Za-z0-9._-]+", local) and re.search(r"[._\d]", local):
                 values.setdefault(local, "login")
-        for v, cat in list(values.items()):
-            if cat == "login":                   # «k.zhdanov : Core!Pair#2039», «k.zhdanov/Core!Pair#2038» — пароль после известного логина
-                for m in re.finditer(re.escape(v) + r"\s*[:/]\s*(?P<p>(?=\S*\d)(?=\S*[A-Za-z])[^\s|,;]{6,64})", text):
-                    if free(m.start("p"), m.end("p")):
-                        out.append((Found(m.start("p"), m.end("p"), "secret", "password_after_login"), ""))
-                        busy.append((m.start("p"), m.end("p")))
+        if ":" in text or "/" in text:
+            for v, cat in values.items():
+                if cat == "login":               # значение после известного логина в паре через двоеточие или косую черту
+                    for m in re.finditer(re.escape(v) + r"\s*[:/]\s*(?P<p>(?=\S*\d)(?=\S*[A-Za-z])[^\s|,;]{6,64})", text):
+                        if claim(m.start("p"), m.end("p")):
+                            out.append((Found(m.start("p"), m.end("p"), "secret", "password_after_login"), ""))
         for v, cat in sorted(values.items(), key=lambda x: -len(x[0])):
             if len(v.strip()) < 4 or v.isalpha() and len(v) < 6:
                 continue
+            if text.count(v) < 2:
+                continue                         # Единственное вхождение уже занято исходной находкой.
             rx = re.compile(("(?<![\\w])" if v[0].isalnum() else "") + re.escape(v) + ("(?![\\w])" if v[-1].isalnum() else ""))
             for m in rx.finditer(text):
-                if free(m.start(), m.end()):
+                if claim(m.start(), m.end()):
                     out.append((Found(m.start(), m.end(), cat, "known_value"), ""))
-                    busy.append((m.start(), m.end()))
         return out
 
     # --------------------------------------------------------------------------------------- замены
@@ -563,7 +596,10 @@ class Anonymizer:
                     src = re.sub(r"(?<![\w-])[а-яё]", lambda m: m.group(0).upper(), src)
                 rep = self._person(src, prev)
                 if rep is None or rep == orig:
-                    continue
+                    if f.rule.startswith("faceless_"):
+                        rep = f"[имя {self._number('faceless_person', orig.casefold())}]"
+                    else:
+                        continue
             elif f.rule == "dictionary":
                 term = self._term_of(orig)
                 # номер обозначения — по слову словаря (все формы одного термина — одно обозначение), а для шаблона — по найденному значению
@@ -594,16 +630,8 @@ class Anonymizer:
         return res
 
     def _verify(self, res: Result) -> None:
-        """Повторная проверка результата: секрет после замены — ошибка; фамилия участника, оставшаяся в тексте, — дозаменяется с предупреждением."""
-        left = find_secrets(res.text)                       # один поиск на каждую версию текста (раньше чистый текст проверялся дважды)
-        for _ in range(2):
-            if not left:
-                break
-            res.text, n = mask_secrets(res.text)
-            res.warnings.append(f"При повторной проверке скрыто секретов: {n}")
-            left = find_secrets(res.text)
-        if left:
-            raise PrivacyError("verification_failed", "После обезличивания в тексте остался секрет (правило " + left[0].rule + "): отправка остановлена.")
+        """Повторно скрывает секреты и пропущенные фамилии участников."""
+        res.remove_residuals(find_secrets)
         if not self.policy.use_ner or self.policy.action("person") == "keep":
             return
         surnames = {p.parts.surname for p in self.roster.people if p.participant and p.parts.surname and len(p.parts.surname) > 2}

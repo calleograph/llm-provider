@@ -13,6 +13,7 @@ import contextlib
 import hmac
 import logging
 import os
+import re
 import threading
 import time
 
@@ -22,8 +23,9 @@ from .privacy import fetch_models
 from .privacy.engine import ACTIONS, CATEGORIES, PROFILES, Anonymizer, PrivacyError
 from .privacy.extract import SUPPORTED, ExtractError, extract
 from .privacy.names import NLP_DIR, NlpUnavailable, models
+from .privacy.known_values import MASK, mask_known_values
 from .privacy.policy import PROFILE_TITLES, build_policy
-from .verify import independent_check
+from .privacy.verify import OMITTED, independent_findings
 
 VERSION = os.environ.get("APP_VERSION", "0.0.0")
 TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
@@ -100,36 +102,50 @@ async def catalog(x_internal_token: str | None = Header(default=None)):
             "formats": SUPPORTED, "nlp": {"ready": _state["ready"], "engine": "slovnet NER + navec (Natasha, MIT), pymorphy3 (MIT)"}}
 
 
+def _distinct(value: str) -> bool:
+    """Значение не спутать с обычным словом («пароль: временный»): есть цифра, знак, пробел или заглавная внутри."""
+    return bool(re.search(r"[\W\d_]", value)) or not (value[1:].islower() or value.isupper())
+
+
 def _process(texts: list[str], profile: str, cfg: Cfg, participants: list[str]) -> dict:
     """Все тексты — одной сессией замен: один и тот же человек получает одно обозначение в сообщении, инструкции и файлах (исправление 0.56.1)."""
     policy = build_policy(cfg, profile)
     anon = Anonymizer(policy, participants)
-    out, reps, warnings, candidates = [], [], [], []
-    for i, text in enumerate(texts):
-        if not text.strip():
-            out.append(text)
-            continue
-        res = anon.process(text)
-        leaks = independent_check(res.text, policy)
+
+    def detect(text: str):
+        return independent_findings(text, policy)
+
+    results = [(i, anon.process(text)) for i, text in enumerate(texts) if text.strip()]
+    for _, res in results:
+        # Независимая проверка. Сначала — ещё один проход той же сессией (обозначения согласованы), затем остаток скрывается меткой,
+        # а при неясной границе — вместе со строкой: отправка не останавливается из-за одного значения.
+        leaks = detect(res.text)
         if leaks:
-            # Один дополнительный проход той же сессией замен (обозначения согласованы), как движок делает с секретами;
-            # осталось и после него — блокировка.
             again = anon.process(res.text)
-            res.text, res.warnings = again.text, res.warnings + again.warnings + [f"Повторная проверка: дозаменено ({', '.join(sorted(set(leaks)))})"]
-            res.replacements += again.replacements
-            leaks = independent_check(res.text, policy)
-        if leaks:
-            raise PrivacyError("verification_failed", "Повторная проверка нашла неубранные данные (" + ", ".join(sorted(set(leaks))) + "): отправка остановлена.")
-        out.append(res.text)
+            res.text, res.replacements = again.text, res.replacements + again.replacements
+            res.warnings += again.warnings + [f"Повторная проверка: дозаменено ({', '.join(sorted({f.category for f in leaks}))})"]
+            res.remove_residuals(detect)
+    # пароль, найденный в одном тексте (файл), скрывается и там, где он упомянут без подписи (сообщение, другой файл)
+    known = {r.original for _, res in results for r in res.replacements
+             if r.category == "secret" and len(r.original.strip()) >= 6 and _distinct(r.original.strip()) and MASK not in r.original and not r.replacement.startswith(OMITTED)}
+    out, reps, warnings, candidates, repeated = list(texts), [], [], [], 0
+    for i, res in results:
+        res.text, n = mask_known_values(res.text, known)
+        repeated += n
+        if n:
+            res.remove_residuals(detect)
+        if detect(res.text) or not res.text.replace(OMITTED, "").strip():
+            raise PrivacyError("verification_failed", "Повторная проверка нашла данные, которые не удалось скрыть: отправка остановлена.")
+        out[i] = res.text
         warnings += res.warnings
         reps += [(i, r) for r in res.replacements]
         candidates += [(i, c) for c in res.candidates]
-    return {"texts": out, "reps": reps, "warnings": warnings, "candidates": candidates}
+    return {"texts": out, "reps": reps, "repeated": repeated, "warnings": warnings, "candidates": candidates}
 
 
 @app.post("/v1/anonymize")
 async def anonymize(body: dict = Body(...), x_internal_token: str | None = Header(default=None)):
-    """{texts: [str], profile: basic|strict|custom, settings: {...}, participants: [ФИО], detail: bool} → {texts, stats, replaced, warnings, ms}.
+    """{texts: [str], profile: basic|strict|full|custom, settings: {...}, participants: [ФИО], detail: bool} → {texts, stats, replaced, warnings, ms}.
 
     detail=true (только лаборатория администратора) добавляет список замен с исходными значениями — PHP не сохраняет и не журналирует его."""
     _auth(x_internal_token)
@@ -140,7 +156,7 @@ async def anonymize(body: dict = Body(...), x_internal_token: str | None = Heade
         raise HTTPException(status_code=413, detail=f"Объём больше {MAX_CHARS} знаков")
     profile = str(body.get("profile") or "basic")
     if profile not in PROFILE_TITLES:
-        raise HTTPException(status_code=422, detail="profile: basic, strict или custom")
+        raise HTTPException(status_code=422, detail="profile: basic, strict, full или custom")
     cfg = Cfg(body.get("settings") if isinstance(body.get("settings"), dict) else {})
     parts = [str(p).strip() for p in (body.get("participants") or []) if str(p).strip()][:200]
     if not _state["ready"]:
@@ -168,8 +184,11 @@ async def anonymize(body: dict = Body(...), x_internal_token: str | None = Heade
     stats: dict[str, int] = {}
     for _, rep in r["reps"]:
         stats[rep.category] = stats.get(rep.category, 0) + 1
-    log.info("ok profile=%s texts=%d chars=%d replaced=%d ms=%d", profile, len(texts), sum(map(len, texts)), len(r["reps"]), ms)
-    resp = {"texts": r["texts"], "stats": stats, "replaced": len(r["reps"]), "warnings": r["warnings"], "ms": ms, "verified": True}
+    if r["repeated"]:
+        stats["secret"] = stats.get("secret", 0) + r["repeated"]
+    replaced = len(r["reps"]) + r["repeated"]
+    log.info("ok profile=%s texts=%d chars=%d replaced=%d ms=%d", profile, len(texts), sum(map(len, texts)), replaced, ms)
+    resp = {"texts": r["texts"], "stats": stats, "replaced": replaced, "warnings": r["warnings"], "ms": ms, "verified": True}
     if body.get("detail"):
         resp["replacements"] = [{"text": i, "start": x.start, "end": x.end, "category": x.category, "rule": x.rule, "original": x.original,
                                  "replacement": x.replacement, "evidence": x.evidence} for i, x in r["reps"]]

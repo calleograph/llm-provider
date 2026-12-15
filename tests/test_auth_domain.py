@@ -24,11 +24,11 @@ def test_password_reset_ends_open_local_sessions(conn):
     admins.create("admin", "first-password-123")
     now = int(time.time())
     s = Session("x" * 64, {"admin_username": "admin", "admin_method": "local", "admin_last_activity": now,
-                           "admin_login_at": now, "admin_stamp": admins.credential_stamp()})
+                           "admin_login_at": now, "admin_stamp": admins.credential_stamp(), "llm_user": {"username": "ivanov"}})
     assert AdminSession.is_logged_in(s, None, admins.credential_stamp())
     admins.change_password("second-password-456")
     assert not AdminSession.is_logged_in(s, None, admins.credential_stamp()), "после сброса пароля прежняя сессия недействительна"
-    assert dict(s) == {} and s.destroyed
+    assert dict(s) == {"llm_user": {"username": "ivanov"}} and s.regenerated, "вход в чат в той же сессии остаётся"
 
 
 def test_session_has_an_absolute_lifetime():

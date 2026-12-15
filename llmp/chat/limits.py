@@ -60,10 +60,11 @@ class LimitCategoryRepository:
         ).lastrowid)
 
     def update(self, category_id: int, name: str, period: str, tokens: int | None, storage_mb: int | None, is_default: bool) -> None:
+        """Признак «по умолчанию» снимается только назначением другой категории: без неё новые пользователи остались бы без лимита."""
         if is_default:
             self._clear_default()
         self.conn.execute(
-            "UPDATE llm_limit_categories SET name = ?, period = ?, tokens = ?, storage_mb = ?, is_default = ?, updated_at = ? WHERE id = ?",
+            "UPDATE llm_limit_categories SET name = ?, period = ?, tokens = ?, storage_mb = ?, is_default = MAX(is_default, ?), updated_at = ? WHERE id = ?",
             (name, period, None if period == PERIOD_NONE else tokens, storage_mb if storage_mb and storage_mb > 0 else None,
              1 if is_default else 0, now_iso(), category_id),
         )

@@ -128,6 +128,7 @@ def test_engine_settings_are_built_from_admin_fields(env):
     assert engine["exceptions"] == ["Ромашка"]
     assert engine["custom_actions"] == {"location": "pseudonym"}
     assert AnonymizationSettings.validate({"internal_profile": "custom", "internal_custom_actions": '{"person":"mask"}'}) == {}
+    assert AnonymizationSettings.validate({"internal_profile": "full"}) == {}
     assert "internal_custom_actions" in AnonymizationSettings.validate(
         {"internal_profile": "basic", "internal_custom_actions": '{"secret":"keep"}'}), "секреты нельзя оставить"
 

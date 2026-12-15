@@ -23,7 +23,7 @@ from .core import ChatUser
 
 KINDS = ("chat", "summary", "project_state")
 REVIEWS = {"incident": "Инцидент", "ok": "Норма"}
-RESCAN_BATCH = 5000
+RESCAN_BATCH = 100
 PURGE_BATCH = 2000
 _RESCAN_KEY = "dlp_rescan"
 
@@ -72,29 +72,25 @@ class Telemetry:
             pass
 
     def _index(self, record_id: int, text: str, rules: list, *, fts: bool) -> None:
-        """Поисковый индекс (fts, только если записи в нём ещё нет — текст не меняется) и результаты правил DLP одной записи;
-        прежние результаты правил заменяются."""
+        """Поисковый индекс (fts, только если записи в нём ещё нет — текст не меняется) и результаты правил DLP одной записи."""
+        found = dlp.scan(rules, text)   # до транзакции: поиск долгий, а запись в БД одна на всех
         with transaction(self.conn):
             if fts and self.conn.execute("UPDATE llm_outbound SET fts_indexed = 1 WHERE id = ? AND fts_indexed = 0", (record_id,)).rowcount:
                 self.conn.execute("INSERT INTO llm_outbound_fts (rowid, text) VALUES (?, ?)", (record_id, dlp.fold(text)))
-            self.conn.execute("DELETE FROM llm_outbound_dlp WHERE outbound_id = ?", (record_id,))
-            found = dlp.scan(rules, text)
-            self.conn.executemany("INSERT INTO llm_outbound_dlp (outbound_id, rule_id, hits) VALUES (?, ?, ?)",
-                                  [(record_id, rule.id, n) for rule, n in found])
-            self.conn.execute("UPDATE llm_outbound SET dlp_severity = ? WHERE id = ?", (max((r.severity for r, _ in found), default=0), record_id))
+            self._save_hits(record_id, found)
 
-    def _reindex(self, first_id: int, last_id: int, *, fts: bool, limit: int | None = None) -> int | None:
-        """Записи с first_id по last_id (не больше limit); возвращает id, с которого продолжать, или None — диапазон пройден."""
-        rules = dlp.load_rules(self.conn)
-        rows = self.conn.execute("SELECT id, text_z FROM llm_outbound WHERE id BETWEEN ? AND ? AND text_z IS NOT NULL ORDER BY id LIMIT ?",
-                                 (first_id, last_id, limit or -1)).fetchall()
-        for r in rows:
-            self._index(r["id"], _text(r["text_z"]), rules, fts=fts)
-        return rows[-1]["id"] + 1 if limit and len(rows) == limit else None
+    def _save_hits(self, record_id: int, found: list) -> None:
+        """Результаты правил одной записи; прежние заменяются."""
+        self.conn.execute("DELETE FROM llm_outbound_dlp WHERE outbound_id = ?", (record_id,))
+        self.conn.executemany("INSERT INTO llm_outbound_dlp (outbound_id, rule_id, hits) VALUES (?, ?, ?)",
+                              [(record_id, rule.id, n) for rule, n in found])
+        self.conn.execute("UPDATE llm_outbound SET dlp_severity = ? WHERE id = ?", (max((r.severity for r, _ in found), default=0), record_id))
 
     def reindex_all(self) -> None:
         """Однократно при обновлении: записи, сделанные до появления поиска и DLP."""
-        self._reindex(0, 2 ** 62, fts=True)
+        rules = dlp.load_rules(self.conn)
+        for r in self.conn.execute("SELECT id, text_z FROM llm_outbound WHERE text_z IS NOT NULL ORDER BY id").fetchall():
+            self._index(r["id"], _text(r["text_z"]), rules, fts=True)
 
     # ---- перепроверка правилами (после их правки) — порциями в планировщике ----
     def rescan_start(self, days: int) -> int:
@@ -114,19 +110,28 @@ class Telemetry:
         return self.rescan_remaining()
 
     def rescan_step(self, batch: int = RESCAN_BATCH, budget_s: float = 20.0) -> None:
-        """Порции по batch записей, каждая — одной транзакцией (запись чата ждёт не дольше порции), пока не выйдет budget_s."""
+        """Порции по batch записей, пока не выйдет budget_s. Тексты проверяются вне транзакции, под блокировкой БД — только запись
+        итогов. Правила или диапазон за это время изменились — порция проверяется заново."""
         started = time.monotonic()
         while time.monotonic() - started < budget_s:
             row = self.conn.execute("SELECT value FROM app_settings WHERE key = ?", (_RESCAN_KEY,)).fetchone()
             if row is None:
                 return
             lo, hi = (int(x) for x in row[0].split(":"))
+            rules = dlp.load_rules(self.conn)
+            rows = self.conn.execute("SELECT id, text_z FROM llm_outbound WHERE id BETWEEN ? AND ? AND text_z IS NOT NULL ORDER BY id LIMIT ?",
+                                     (lo, hi, batch)).fetchall()
+            found = [(r["id"], dlp.scan(rules, _text(r["text_z"]))) for r in rows]
             with transaction(self.conn):
-                nxt = self._reindex(lo, hi, fts=False, limit=batch)
-                if nxt is None:
+                now = self.conn.execute("SELECT value FROM app_settings WHERE key = ?", (_RESCAN_KEY,)).fetchone()
+                if now is None or now[0] != row[0] or dlp.load_rules(self.conn) != rules:
+                    continue
+                for record_id, hits in found:
+                    self._save_hits(record_id, hits)
+                if len(rows) < batch:
                     self.conn.execute("DELETE FROM app_settings WHERE key = ?", (_RESCAN_KEY,))
                     return
-                self.conn.execute("UPDATE app_settings SET value = ? WHERE key = ?", (f"{nxt}:{hi}", _RESCAN_KEY))
+                self.conn.execute("UPDATE app_settings SET value = ? WHERE key = ?", (f"{rows[-1]['id'] + 1}:{hi}", _RESCAN_KEY))
 
     def rule_changed(self, rule_id: int, enabled: bool, rescan_days: int = 7) -> int:
         """После правки, выключения или удаления правила: его прежние срабатывания снимаются сразу, важность записей

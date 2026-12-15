@@ -3,7 +3,7 @@
 #
 #   ./install.sh [--profile standalone|shared-host] [--data-root DIR] [--project NAME] [--port N] [--bind ADDR]
 #                [--public-url https://chat.example.com] [--publish port|nginx] [--server-name NAME]
-#                [--tls-cert FILE --tls-key FILE] [--models-from DIR] [--no-voice] [--yes] [--dry-run] [--from STAGE]
+#                [--tls-cert FILE --tls-key FILE] [--models-from DIR] [--voice|--no-voice] [--yes] [--dry-run] [--from STAGE]
 #
 # standalone  — выделенный сервер: при необходимости ставит Docker, Compose и nginx (apt), настраивает свой сайт nginx с TLS.
 # shared-host — сервер с другими проектами: ничего не ставит, чужие сайты, контейнеры, сети, тома и файрвол не трогает;
@@ -16,7 +16,7 @@ cd "$(dirname "$0")"
 # shellcheck source=scripts/lib/common.sh
 source scripts/lib/common.sh
 
-PROFILE=""; ASSUME_YES=0; FROM_STAGE=""; MODELS_FROM=""; VOICE=1; TLS_CERT=""; TLS_KEY=""
+PROFILE=""; ASSUME_YES=0; FROM_STAGE=""; MODELS_FROM=""; VOICE=""; TLS_CERT=""; TLS_KEY=""
 OPT_DATA=""; OPT_PROJECT=""; OPT_PORT=""; OPT_BIND=""; OPT_URL=""; OPT_PUBLISH=""; OPT_SERVER=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --tls-key) TLS_KEY="$2"; shift 2 ;;
     --models-from) MODELS_FROM="$2"; shift 2 ;;
     --no-voice) VOICE=0; shift ;;
+    --voice) VOICE=1; shift ;;
     --yes|-y) ASSUME_YES=1; shift ;;
     --dry-run) DRY_RUN=1; export DRY_RUN; shift ;;
     --from) FROM_STAGE="$2"; shift 2 ;;
@@ -60,6 +61,7 @@ ask() { # ask ПЕРЕМЕННАЯ "вопрос" "по умолчанию"
 if [ -f "$ENV_FILE" ]; then
   sanitize_project_env; load_env "$ENV_FILE"; info "Найдена конфигурация $ENV_FILE — повторный запуск, секреты сохраняются."
 fi
+VOICE="${VOICE:-${ASR_ENABLED:-1}}"
 
 # ------------------------------------------------------------------ профиль
 detect_profile() { # чужие compose-проекты или веб-сервер на хосте → shared-host
@@ -227,7 +229,12 @@ stage_admin() {
 }
 
 render_site() {
-  local redirect="" tls="" listen="80"
+  local redirect="" tls="" listen="80" site="/etc/nginx/sites-available/$COMPOSE_PROJECT_NAME.conf"
+  # повтор без --tls-*: сертификат берётся из своего же сайта, иначе HTTPS молча сменился бы на HTTP
+  if [ -z "$TLS_CERT" ] && [ -r "$site" ]; then
+    TLS_CERT="$(sed -nE 's/^ *ssl_certificate +([^;]+);.*/\1/p' "$site" | head -1)"
+    TLS_KEY="$(sed -nE 's/^ *ssl_certificate_key +([^;]+);.*/\1/p' "$site" | head -1)"
+  fi
   if [ -n "$TLS_CERT" ]; then
     listen="443 ssl"; tls="    ssl_certificate     $TLS_CERT;
     ssl_certificate_key $TLS_KEY;

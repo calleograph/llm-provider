@@ -218,15 +218,11 @@ def test_protocol_keeps_structure_decisions_tasks_and_who_is_who():
     assert len(re.findall(r"Иван И\.|Ивану И\.", out)) == 3 and "Сергей К." in out
 
 
-def test_verification_fails_closed_when_a_secret_survives(monkeypatch):
-    from app.privacy import engine
-
-    monkeypatch.setattr(engine, "find_secrets", lambda t: [] if "ЗАМЕНА" not in t else find_secrets("password=Leaked-Value-123"))
+def test_secret_missed_by_the_engine_is_hidden_by_verification(monkeypatch):
     a = Anonymizer(Policy.from_profile("basic", use_ner=False))
     monkeypatch.setattr(a, "find", lambda t: [])
-    with pytest.raises(PrivacyError) as e:
-        a.process("ЗАМЕНА password=Leaked-Value-123")
-    assert e.value.code == "verification_failed"
+    res = a.process("Адрес портала password=Leaked-Value-123")
+    assert "Leaked" not in res.text and res.text.startswith("Адрес портала") and res.warnings
 
 
 # ------------------------------------------------- правила, перенесённые из прежнего PHP-обезличивателя (сверка — docs/ANONYMIZATION.md)

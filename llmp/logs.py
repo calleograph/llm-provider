@@ -43,7 +43,7 @@ class AuditLogger:
         )
 
     def recent(self, limit: int = 200) -> list[dict]:
-        limit = max(1, min(1000, limit))
+        limit = max(1, min(5000, limit))
         return [dict(r) for r in self.conn.execute(f"SELECT * FROM audit_log ORDER BY id DESC LIMIT {limit}")]
 
     def paginated(self, page: int, per_page: int, sort: str = "created_at", direction: str = "desc") -> dict:
@@ -63,7 +63,7 @@ class AppLogger:
         )
 
     def recent(self, limit: int = 200) -> list[dict]:
-        limit = max(1, min(1000, limit))
+        limit = max(1, min(5000, limit))
         return [dict(r) for r in self.conn.execute(f"SELECT * FROM app_log ORDER BY id DESC LIMIT {limit}")]
 
     def paginated(self, page: int, per_page: int, sort: str = "created_at", direction: str = "desc") -> dict:
@@ -125,7 +125,7 @@ class DiagnosticLogger:
             where.append("created_at <= ?"); params.append(f["until"])
         w = ("WHERE " + " AND ".join(where)) if where else ""
         total = self.conn.execute(f"SELECT COUNT(*) FROM diagnostic_log {w}", params).fetchone()[0]
-        limit = max(1, min(1000, int(f.get("limit") or 200)))
+        limit = max(1, min(5000, int(f.get("limit") or 200)))
         offset = max(0, int(f.get("offset") or 0))
         sort = f.get("sort") if f.get("sort") in self.SORTABLE else "created_at"
         direction = "ASC" if str(f.get("dir", "desc")).lower() == "asc" else "DESC"
@@ -169,7 +169,7 @@ class UnifiedEventLog:
             where.append("created_at <= ?"); params.append(f["until"])
         w = ("WHERE " + " AND ".join(where)) if where else ""
         total = self.conn.execute(f"SELECT COUNT(*) FROM ({union}) AS combined {w}", sub_params + params).fetchone()[0]
-        limit = max(1, min(500, int(f.get("limit") or 100)))
+        limit = max(1, min(5000, int(f.get("limit") or 100)))
         offset = max(0, int(f.get("offset") or 0))
         rows = self.conn.execute(f"SELECT * FROM ({union}) AS combined {w} ORDER BY created_at DESC, id DESC LIMIT {limit} OFFSET {offset}", sub_params + params).fetchall()
         return {"rows": [dict(r) for r in rows], "total": total}

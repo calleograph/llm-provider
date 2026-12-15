@@ -84,7 +84,6 @@ def _index(request: Request, form: FormData | None):
         prefill_login = login
         limiter = RateLimiter(c.conn)
         bucket = "chat_login:" + c.ip
-        retry_after = limiter.retry_after_seconds(bucket)
         parsed = ChatAuthenticator.parse_login(login)
 
         domain = None
@@ -98,14 +97,13 @@ def _index(request: Request, form: FormData | None):
 
         if not csrf_verify(c.session, form.get("csrf")):
             login_error = "Форма устарела, обновите страницу и попробуйте снова."
-        elif retry_after > 0:
-            login_error = f"Слишком много попыток входа. Повторите через {retry_after} сек."
         elif parsed is None or password == "":
             login_error = "Введите логин и пароль."
         elif domain is None:
             login_error = "Вход в сервис ещё не настроен администратором." if not domains else "Домен не найден — выберите его из списка."
+        elif (retry_after := limiter.acquire(bucket)) > 0:
+            login_error = f"Слишком много попыток входа. Повторите через {retry_after} сек."
         else:
-            limiter.record_attempt(bucket)
             log_name = parsed["sam"] + "@" + domain.config.domain
             dname = domain.config.name
             try:
@@ -178,16 +176,13 @@ def _index(request: Request, form: FormData | None):
 
     allowed = llm.access.allowed_providers(user.group_ids, user.domain_id, user.owner_key())
     extensions = llm.file_processor.supported_extensions()
-    formats = ", ".join(e for e in ["pdf", "docx", "doc", "odt", "xlsx", "txt", "csv", "md"] if e in extensions).upper()
-    if any(e in extensions for e in ("png", "jpg", "jpeg")):
-        formats += ", изображения"
     # Микрофон в браузере доступен только в защищённом контексте (HTTPS или localhost) — иначе кнопка объясняет причину.
     insecure = not c.https and not _local_host(request.url.hostname or "") and llm.dictation.enabled()
     models = list(llm.models.allowed_for(allowed).values())
     return render(
         "chat/app.j2", csrf_token=c.csrf, user=user, providers=list(allowed.values()), models=models,
         many_providers=len({m["provider_id"] for m in models}) > 1, accept=",".join("." + e for e in extensions), anonymization_ready=llm.anonymization_settings.is_configured(),
-        extensions=extensions, formats=formats, max_upload_mb=php_int(llm.file_settings.get("max_upload_mb")),
+        extensions=extensions, max_upload_mb=php_int(llm.file_settings.get("max_upload_mb")),
         can_skip_anonymization=llm.access.can_skip_anonymization(user.group_ids, user.owner_key()), insecure=insecure,
     )
 

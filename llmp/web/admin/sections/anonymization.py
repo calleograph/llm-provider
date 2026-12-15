@@ -136,11 +136,8 @@ def handle(page: AdminPage) -> str:
     except ValueError:
         custom_actions = {}
     last_check_at = settings.get("last_check_at")
-    tools = {
-        "pdftotext": ProcessRunner.is_executable(file_settings.get("pdftotext_path")),
-        "pdftoppm": ProcessRunner.is_executable(file_settings.get("pdftoppm_path")),
-        "tesseract": ProcessRunner.is_executable(file_settings.get("tesseract_path")),
-    }
+    tools = {name: ProcessRunner.is_executable(file_settings.get(f"{name}_path"))
+             for name in ("pdftotext", "pdftoppm", "pdfimages", "tesseract", "antiword", "catdoc")}
     try:
         shutil.rmtree(m.file_processor._create_work_dir())
         tmp_ok = True

@@ -109,7 +109,7 @@ except OSError: print("CLOSED")' 2>/dev/null || echo CLOSED)"
   repair)
     prepare_data_dirs
     while IFS='|' read -r s st h _; do
-      if [ "$st" != running ] || [ "$h" = unhealthy ]; then warn "Перезапуск $s ($st ${h:-})"; dc up -d --no-deps "$s"; fi
+      if [ "$st" != running ] || [ "$h" = unhealthy ]; then warn "Перезапуск $s ($st ${h:-})"; dc up -d --no-deps --force-recreate "$s"; fi
     done < <(svc_table)
     wait_healthy 300 && ok "Все службы healthy"
     ;;

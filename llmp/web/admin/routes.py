@@ -14,6 +14,7 @@ import logging
 import traceback
 
 from fastapi import APIRouter, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from markupsafe import Markup
 
@@ -25,7 +26,7 @@ from ...ldap.client import LdapException
 from ...ldap.config import LdapConfigRepository
 from ...logs import AuditLogger
 from ...module import LlmModule
-from ...security import DEFAULT_ADMIN_IDLE_TIMEOUT_SECONDS, RateLimiter, Session, csrf_rotate, csrf_verify
+from ...security import DEFAULT_ADMIN_IDLE_TIMEOUT_SECONDS, RateLimiter, csrf_rotate, csrf_verify
 from ..core import ctx, render
 from .base import FORM_STALE, AdminPage
 from .settings_index import SETTINGS_INDEX
@@ -70,24 +71,6 @@ def _field(form, name: str, default: str = "") -> str:
     return v if isinstance(v, str) else default
 
 
-def _revive(s: Session) -> None:
-    """Сессия уничтожена (таймаут, смена пароля) — новая пустая, чтобы токен CSRF формы входа сохранился."""
-    if s.destroyed:
-        s.destroyed = False
-        s.regenerate()
-
-
-def _retry_after(limiter: RateLimiter, bucket: str) -> int:
-    """Задержка без учёта только что записанной попытки — пороги те же, что у RateLimiter.retry_after_seconds."""
-    n = limiter.recent_attempt_count(bucket) - 1
-    m = limiter.MAX_ATTEMPTS_BEFORE_DELAY
-    return 0 if n < m else min(300, 2 ** (n - m + 1))
-
-
-def _section_body_placeholder() -> str:
-    return '<div class="alert alert-warn">Раздел переносится на новую версию и временно недоступен.</div>'
-
-
 @router.get("/admin")
 def admin_no_slash():
     return _redirect("admin/")
@@ -96,12 +79,17 @@ def admin_no_slash():
 @router.api_route("/admin/", methods=["GET", "POST"])
 @router.api_route("/admin/index.php", methods=["GET", "POST"])
 async def admin_index(request: Request):
+    form = await request.form() if request.method == "POST" else None
+    # разделы ждут LDAP, SMTP и нейросети — в потоке, иначе один долгий запрос останавливает весь процесс
+    return await run_in_threadpool(_admin_index, request, form)
+
+
+def _admin_index(request: Request, form):
     c = ctx(request)
     s = c.session
     admins = LocalAdminRepository(c.conn)
     audit = AuditLogger(c.conn)
     action = request.query_params.get("action", "").strip().lower()
-    form = await request.form() if request.method == "POST" else None
 
     # До создания локального аварийного администратора доступна только форма первого запуска.
     if not admins.exists():
@@ -120,9 +108,7 @@ async def admin_index(request: Request):
         elif username == "" or password == "":
             login_error = "Введите логин и пароль."
         else:
-            # попытка записывается до проверки: параллельные запросы не проскочат мимо счётчика
-            limiter.record_attempt(bucket)
-            retry = _retry_after(limiter, bucket)
+            retry = limiter.acquire(bucket)
             if retry > 0:
                 login_error, login_retry = "Слишком много попыток входа. Повторите позже.", retry
             else:
@@ -155,7 +141,6 @@ async def admin_index(request: Request):
 
     minutes = php_int(c.settings.get("admin_idle_timeout_minutes", str(DEFAULT_ADMIN_IDLE_TIMEOUT_SECONDS // 60)))
     if not AdminSession.is_logged_in(s, minutes * 60 if minutes > 0 else None, admins.credential_stamp()):
-        _revive(s)
         # без активного подключения AD доменный вход невозможен — по умолчанию предлагается локальный администратор
         default_method = "domain" if LdapConfigRepository(c.conn).find_active() else "local"
         return render("admin/login.j2", csrf=c.csrf, error_message=login_error, retry_after=login_retry,
@@ -172,14 +157,7 @@ async def admin_index(request: Request):
     if isinstance(flash, dict):
         page.flash_success, page.flash_error = flash.get("ok"), flash.get("error")
     try:
-        name = f"{__package__}.sections.{section}"
-        try:
-            mod = importlib.import_module(name)
-        except ModuleNotFoundError as exc:
-            if exc.name != name:
-                raise
-            mod = None   # раздел ещё не перенесён
-        result = mod.handle(page) if mod is not None else _section_body_placeholder()
+        result = importlib.import_module(f"{__package__}.sections.{section}").handle(page)
     except Exception as exc:  # noqa: BLE001
         # Ошибка раздела — не голая 500-я: причина в диагностический журнал, администратору понятное сообщение.
         log.exception("admin section %s failed", section)

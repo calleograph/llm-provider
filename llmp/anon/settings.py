@@ -13,7 +13,7 @@ from ..db import now_iso
 from ..files.base import php_int, php_trim
 from ..settings import AppSettings
 
-INTERNAL_PROFILES = {"basic": "Базовый", "strict": "Строгий", "custom": "Настраиваемый"}
+INTERNAL_PROFILES = {"basic": "Базовый", "strict": "Строгий", "full": "Полный", "custom": "Настраиваемый"}
 INTERNAL_ACTIONS = {"keep": "оставить", "mask": "метка", "pseudonym": "обозначение с номером"}
 INTERNAL_CATEGORIES = {
     "person": "Люди (ФИО)", "organization": "Организации", "location": "Места", "address": "Адреса", "phone": "Телефоны",
@@ -106,7 +106,7 @@ class AnonymizationSettings:
         """Поле → ошибка."""
         errors: dict[str, str] = {}
         if values.get("internal_profile", "") not in INTERNAL_PROFILES:
-            errors["internal_profile"] = "Профиль: базовый, строгий или настраиваемый."
+            errors["internal_profile"] = "Профиль: базовый, строгий, полный или настраиваемый."
         if values.get("internal_person_format", "short") not in ("short", "role"):
             errors["internal_person_format"] = "Недопустимый формат имён."
         if values.get("internal_org_scope", "legal") not in ("legal", "all"):

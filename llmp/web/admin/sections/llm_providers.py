@@ -50,7 +50,7 @@ def handle(page: AdminPage) -> str:
                 if "name" not in field_errors and providers.name_exists(data["name"], None if is_create else posted_id):
                     field_errors["name"] = "Нейросеть с таким названием уже есть."
                 api_key = page.post("api_key").strip(PHP_WS)
-                if api_key != "" and (len(api_key.encode()) > 4096 or re.search(r"[\x00-\x20\x7f]", api_key)):
+                if api_key != "" and (len(api_key.encode()) > 4096 or re.search(r"[^\x21-\x7e]", api_key)):
                     field_errors["api_key"] = "Ключ содержит недопустимые символы."
                 headers_raw = page.post("extra_headers")
                 headers: dict | None | bool = False   # не менять

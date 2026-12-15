@@ -306,8 +306,8 @@ class ProviderValidator:
                 return {}, f"Строка {n}: недопустимое имя заголовка."
             if name.lower() in _FORBIDDEN_HEADERS:
                 return {}, f"Заголовок {name} задаётся приложением и не может быть переопределён."
-            if value == "" or len(value.encode()) > 2000 or re.search(r"[\x00-\x1f\x7f]", value):
-                return {}, f"Строка {n}: недопустимое значение заголовка."
+            if value == "" or len(value.encode()) > 2000 or re.search(r"[^\x20-\x7e]", value):
+                return {}, f"Строка {n}: недопустимое значение заголовка (только латиница, цифры и знаки)."
             headers[name] = value
         if len(headers) > 20:
             return {}, "Не более 20 дополнительных заголовков."

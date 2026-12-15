@@ -106,8 +106,9 @@ class SummaryService:
         answer = self._ask(user, model_id, allowed_models, text, auto_fallback)
         if answer is None:
             return False
-        self.conn.execute("UPDATE llm_projects SET state_z = ?, state_updated_at = ? WHERE id = ?", (compact.pack(answer), now_iso(), project_id))
-        return True
+        # пока модель отвечала, память могли исправить или очистить вручную — правка пользователя важнее
+        return self.conn.execute("UPDATE llm_projects SET state_z = ?, state_updated_at = ? WHERE id = ? AND CAST(state_z AS BLOB) IS ?",
+                                 (compact.pack(answer), now_iso(), project_id, row[0])).rowcount > 0
 
     def _ask(self, user: ChatUser, model_id: int, allowed_models, text: str, auto_fallback: bool) -> str | None:
         try:

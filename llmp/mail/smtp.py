@@ -243,8 +243,6 @@ class SmtpClient:
         text = re.sub(r"[A-Za-z0-9+/=]{40,}", "[…]", text)
         return text.strip(" \t\n\r\0\x0b")[:300]
 
-    serverText = server_text
-
     @staticmethod
     def message(sender: str, from_name: str, to: str, subject: str, body: str) -> str:
         enc = lambda s: "=?UTF-8?B?" + base64.b64encode(s.encode()).decode() + "?="  # noqa: E731

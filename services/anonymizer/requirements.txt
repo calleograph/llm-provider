@@ -9,3 +9,4 @@ pymorphy3-dicts-ru
 dawg2-python
 numpy
 pypdf
+regex

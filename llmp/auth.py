@@ -12,7 +12,7 @@ import time
 from . import passwords
 from .db import now_iso
 from .ldap.client import LdapClient, LdapConnectionConfig
-from .security import MAX_ADMIN_IDLE_TIMEOUT_SECONDS, Session, enforce_admin_idle_timeout
+from .security import MAX_ADMIN_IDLE_TIMEOUT_SECONDS, Session, drop_admin, enforce_admin_idle_timeout
 
 
 class LocalAdminRepository:
@@ -128,7 +128,7 @@ class AdminSession:
         if now - int(s["admin_login_at"]) > AdminSession.MAX_LIFETIME_SECONDS or (
             stamp is not None and (credential_stamp is None or not hmac.compare_digest(str(stamp).encode(), credential_stamp.encode()))
         ):
-            s.destroy()
+            AdminSession.logout(s)
             return False
         return enforce_admin_idle_timeout(s, idle_timeout_seconds)
 
@@ -148,4 +148,4 @@ class AdminSession:
 
     @staticmethod
     def logout(s: Session) -> None:
-        s.destroy()
+        drop_admin(s)

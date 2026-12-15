@@ -75,7 +75,9 @@ case "${1:-}" in
 esac
 
 name="${COMPOSE_PROJECT_NAME}-$(date -u +%Y%m%d-%H%M%S)-$(app_version).bak.gpg"
-tmp="$(mktemp -d "$DIR/.make.XXXX")"; trap 'rm -rf "$tmp"; rm -f "$DIR/$name.part"' EXIT
+tmp="$(mktemp -d "$DIR/.make.XXXX")"; snap=""
+# снимок БД внутри контейнера не зашифрован — при любом сбое удаляется
+trap 'rm -rf "$tmp"; rm -f "$DIR/$name.part"; [ -z "$snap" ] || dc exec -T app rm -f "/data/app/$snap" >/dev/null 2>&1 || true' EXIT
 umask 077
 # Согласованный снимок БД внутри контейнера app (VACUUM INTO), затем поток tar наружу — без доступа хоста к файлам uid 33.
 # Имя снимка уникально: параллельная копия (cron и кнопка в админке) не затрёт чужой снимок.
@@ -83,7 +85,7 @@ snap=".snapshot-$$-$RANDOM.sqlite"
 dc exec -T app python -m llmp.cli snapshot "/data/app/$snap"
 dc exec -T app sh -c "cd /data/app && mkdir -p certs && tar -cf - '$snap' certs" | tar -xf - -C "$tmp"
 dc exec -T app rm -f "/data/app/$snap"
-mv "$tmp/$snap" "$tmp/app.sqlite"
+mv "$tmp/$snap" "$tmp/app.sqlite"; snap=""
 cp "$ENV_FILE" "$tmp/env"
 # shellcheck disable=SC2086
 counts="$(python3 -c 'import json,sqlite3,sys; c=sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True); o={}
