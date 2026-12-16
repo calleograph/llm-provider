@@ -62,9 +62,13 @@ def _state(x) -> dict:
     """Состояние для окна-терминала: действие, этап, итог (из status.json и вывода)."""
     status = _read_json(x / "status.json") or {}
     req = x / "inbox" / "request.txt"
-    pending = req.is_file()
+    try:   # запрос уже забран, но status.json ещё прежний: без этого страница решала, что ничего не происходит, и не перечитывалась
+        taken = status.get("state") != "running" and time.time() - (x / "request.processing").stat().st_mtime < 60
+    except OSError:
+        taken = False
+    pending = req.is_file() or taken
     try:
-        stuck = pending and time.time() - req.stat().st_mtime > STUCK_AFTER
+        stuck = req.is_file() and time.time() - req.stat().st_mtime > STUCK_AFTER
     except OSError:
         stuck = False
     try:
@@ -142,11 +146,8 @@ def handle(page: AdminPage):
         check = {**parse_check(f.read_text(encoding="utf-8", errors="replace") if f.is_file() else ""),
                  "at": status.get("at"), "ok": status.get("state") == "done"}
         m.app_settings.set(CHECK_KEY, json.dumps(check, ensure_ascii=False))
-    if status.get("action") == "update" and status.get("state") == "done" and check.get("at", "") < status.get("at", ""):
-        check = {}   # после обновления прежняя «доступна версия X» устарела — до следующей проверки
-        m.app_settings.set(CHECK_KEY, "{}")
 
-    history, last_ok = [], None
+    history, last_ok, moved = [], None, None   # moved — последняя смена версии: обновление (отсюда, ночью, из терминала) или откат
     try:
         for line in reversed((x / "history.jsonl").read_text(encoding="utf-8").splitlines()):
             try:
@@ -154,7 +155,11 @@ def handle(page: AdminPage):
             except ValueError:
                 continue
             # обновления — записи самого update.sh (с версиями «откуда → куда»: и из терминала, и отсюда)
-            if isinstance(h, dict) and h.get("action") == "update" and "from" in h:
+            if not isinstance(h, dict):
+                continue
+            if moved is None and "from" in h and (h.get("action") == "rollback" or h.get("action") == "update" and h.get("result") in ("ok", "none")):
+                moved = h
+            if h.get("action") == "update" and "from" in h:
                 history.append(h)
                 if last_ok is None and h.get("result") == "ok":
                     last_ok = h
@@ -162,6 +167,11 @@ def handle(page: AdminPage):
                 break
     except OSError:
         pass
+
+    if moved is not None and str(check.get("at") or "") < str(moved.get("at") or ""):
+        # прежняя «доступна версия X» устарела. Обновление само сверилось с GitHub и поставило последнюю версию; после отката нужна новая проверка
+        check = {**parse_check(""), "channel": check.get("channel", ""), "at": moved["at"], "ok": True} if moved["action"] == "update" else {}
+        m.app_settings.set(CHECK_KEY, json.dumps(check, ensure_ascii=False))
 
     auto = _read_json(x / "auto-update.json") or {}
     auto = {"time": helper.get("auto_update", "") if isinstance(helper, dict) else "", "tz": (helper or {}).get("tz", ""),

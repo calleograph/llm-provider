@@ -7,7 +7,7 @@ from pathlib import Path
 
 import regex
 
-from .patterns import inn_ok, snils_ok, luhn_ok
+from .patterns import inn_ok, snils_ok, luhn_ok, section_numbers
 from .secrets import Found, entropy
 from .known_values import MASK
 
@@ -55,6 +55,7 @@ def context(text, start, end, span=0):
 def find(text, *, secrets_only=False):
     mask_starts = [m.start() for m in re.finditer(re.escape(MASK), text)]
     lower_text = text.lower()
+    sections = () if secrets_only else section_numbers(text)
     for rule in rules():
         is_secret = "type" in rule
         rep = rule["replacement"]
@@ -74,7 +75,7 @@ def find(text, *, secrets_only=False):
                 group = 0
             start, end = match.span(group)
             value = match.group(group)
-            if not value.strip():
+            if not value.strip() or rep == "ipv4" and start in sections:
                 continue
             if cat == "secret" and mask_starts:
                 # Some catalog captures stop at the space *inside* our marker.

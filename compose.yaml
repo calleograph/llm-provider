@@ -104,7 +104,7 @@ services:
     environment:
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?}
       ANON_CONCURRENCY: ${ANON_CONCURRENCY:-4}
-      ANON_TIMEOUT_S: ${ANON_TIMEOUT_S:-120}
+      ANON_TIMEOUT_S: ${ANON_TIMEOUT_S:-300}
       APP_VERSION: ${APP_VERSION:-0.0.0}
     networks: [internal]
     mem_limit: ${ANON_MEM_LIMIT:-1536m}

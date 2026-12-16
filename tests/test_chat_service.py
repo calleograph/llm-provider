@@ -217,7 +217,7 @@ def test_message_limits_and_empty_input(env):
         env.send("x" * 20001)
     assert e.value.error_code == "message_too_long"
     with pytest.raises(ChatException) as e:
-        env.send("x", uploads=[{}] * 6)
+        env.send("x", uploads=[{}] * (ChatService.MAX_UPLOADS + 1))
     assert e.value.error_code == "too_many_files"
     assert env.transport.requests == []
 
@@ -291,7 +291,7 @@ def test_project_context_is_sent_as_anonymized_system_prompt(penv):
     body = json.loads(penv.llm_bodies()[0])
     system = body["messages"][0]
     assert system["role"] == "system"
-    assert "Отвечай про [PERSON]" in system["content"]
+    assert "Отвечай про [PERSON]" in system["content"] and prompt.PROJECT_BASE in system["content"]
     assert "[Источник 1: Регламент]" in system["content"]
     assert "Ответственный — [PERSON]" in system["content"]
     assert "Иванов" not in json.dumps(body, ensure_ascii=False)

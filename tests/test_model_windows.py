@@ -103,3 +103,55 @@ def test_document_stays_in_history_beyond_the_cap():
     assert plan["report"]["history"] <= cap, "обычная переписка — по-прежнему в пределах потолка"
     plan = build(32_000, 2048, {}, [], history, "А кто ответственный?", None, None, cap)
     assert plan["report"]["history_dropped"] == 1 and tokens(doc) > 28_352, "в малое окно документ не помещается"
+
+
+@pytest.mark.parametrize("model, window, state, expected", [
+    ("anthropic/claude-haiku-5.5", 1_000_000, "auto", 8192),
+    ("openai/gpt-5-mini", 32000, None, 8192),               # окно ещё не выяснено
+    ("claude-3-haiku-20240307", 200_000, "auto", 2048),     # предел самой модели — 4096
+    ("gpt-4-turbo", 128_000, "auto", 2048),
+    ("qwen3-8b", 16_000, "manual", 2048),
+    ("my-local-model", 128_000, "manual", 2048),
+])
+def test_answer_limit_is_raised_once(model, window, state, expected):
+    from llmp import db
+    conn = database()
+    pid = _model(conn, "openai_compatible", model)
+    conn.execute("UPDATE llm_models SET context_window = ?, window_state = ?, max_output_tokens = 2048", (window, state))
+    conn.execute("UPDATE llm_providers SET max_tokens = 2048, response_timeout = 120")
+    conn.execute("DELETE FROM app_settings WHERE key = 'output_raised'")
+    db.migrate(conn)
+    row = conn.execute("SELECT m.max_output_tokens, p.max_tokens, p.response_timeout FROM llm_models m JOIN llm_providers p ON p.id = m.provider_id WHERE p.id = ?", (pid,)).fetchone()
+    assert tuple(row) == (expected, expected, 180 if expected == 8192 else 120)
+    conn.execute("UPDATE llm_models SET max_output_tokens = 2048")
+    db.migrate(conn)
+    assert conn.execute("SELECT max_output_tokens FROM llm_models").fetchone()[0] == 2048, "выбранное администратором после этого не меняется"
+
+
+def test_small_window_is_not_spent_on_the_answer():
+    m, conn, _ = _module({"data": [{"id": "my-local-model", "max_model_len": 8192}]})
+    _model(conn, "openai_compatible", "my-local-model")
+    conn.execute("UPDATE llm_models SET max_output_tokens = 8192")
+    m.gateway.detect_windows()
+    assert tuple(conn.execute("SELECT context_window, max_output_tokens FROM llm_models").fetchone()) == (8192, 4096)
+
+
+def test_old_file_limits_are_raised_once_and_own_values_stay():
+    from llmp import db
+    conn = database()
+    conn.execute("DELETE FROM app_settings WHERE key = 'output_raised'")
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('files_max_upload_mb', '10'), ('files_ocr_max_pages', '40'), ('anon_internal_timeout', '120')")
+    conn.execute("UPDATE llm_limit_categories SET storage_mb = 50")
+    db.migrate(conn)
+    values = dict(tuple(r) for r in conn.execute("SELECT key, value FROM app_settings"))
+    assert (values["files_max_upload_mb"], values["files_ocr_max_pages"], values["anon_internal_timeout"]) == ("50", "40", "300")
+    assert conn.execute("SELECT storage_mb FROM llm_limit_categories").fetchone()[0] == 500
+
+
+def test_processes_started_together_migrate_one_by_one(tmp_path):
+    import subprocess
+    import sys
+    from llmp import paths
+    code = "import sys; from llmp import db; db.connect(sys.argv[1], migrate_schema=True).close()"
+    started = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path / "new.sqlite")], cwd=paths.ROOT, stderr=subprocess.PIPE) for _ in range(6)]
+    assert [(p.communicate()[1], p.returncode) for p in started] == [(b"", 0)] * 6

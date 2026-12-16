@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -39,8 +41,12 @@ def connect(path: Path | str | None = None, *, migrate_schema: bool = False) -> 
             os.chmod(p, 0o660)
         except OSError:
             pass
-    if migrate_schema:
+    if migrate_schema and p == ":memory:":
         migrate(conn)
+    elif migrate_schema:
+        with open(p + ".migrate", "w") as lock:      # процессы приложения стартуют разом: без очереди второй падал на уже добавленной колонке
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            migrate(conn)
     return conn
 
 
@@ -72,7 +78,7 @@ def _seed_default_limit_category(conn: sqlite3.Connection) -> None:
     tokens = None if period == "none" else max(0, int(raw) if raw not in (None, "") else 10_000_000)
     now = now_iso()
     conn.execute(
-        "INSERT INTO llm_limit_categories (name, period, tokens, storage_mb, is_default, created_at, updated_at) VALUES (?, ?, ?, 50, 1, ?, ?)",
+        "INSERT INTO llm_limit_categories (name, period, tokens, storage_mb, is_default, created_at, updated_at) VALUES (?, ?, ?, 500, 1, ?, ?)",
         ("Базовый", period, tokens, now, now),
     )
 
@@ -126,8 +132,33 @@ def _seed_conversation_tokens(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO app_settings (key, value) VALUES ('conversation_tokens_version', '1') ON CONFLICT(key) DO NOTHING")
 
 
+# Семейства, которые заведомо отдают ответ от 8192 токенов; у старых (claude-3-haiku, gpt-4-turbo) предел 4096, и больший запрос они отклоняют.
+_LONG_OUTPUT = re.compile(r"(^|/)(claude-(?!3-(haiku|opus|sonnet))|gpt-4o(?!-2024-05-13)|gpt-4\.1|gpt-5|o[134](-|$)|gemini-[2-9]|deepseek-|grok-[3-9]|qwen3|glm-[4-9]|kimi-k)")
+
+
+def _seed_raised_output(conn: sqlite3.Connection) -> None:
+    """2.4.1: прежние 2048 токенов на ответ и 120 с ожидания обрывали развёрнутый ответ (в лимит входит и размышление модели), а пределы
+    файлов и материалов проекта были малы для обычных документов. Прежние значения по умолчанию поднимаются один раз."""
+    if conn.execute("SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = 'output_raised')").fetchone()[0]:
+        return
+    with transaction(conn):
+        conn.execute("INSERT OR IGNORE INTO app_settings (key, value) VALUES ('output_raised', '1')")
+        for key, old, new in (("files_max_upload_mb", "10", "50"), ("files_max_extracted_chars", "200000", "2000000"), ("files_ocr_max_pages", "100", "300"),
+                              ("llm_chat_project_sources_max_chars", "30000", "300000"), ("llm_chat_project_sources_max_files", "3", "10"),
+                              ("anon_internal_timeout", "120", "300")):
+            conn.execute("UPDATE app_settings SET value = ? WHERE key = ? AND value = ?", (new, key, old))
+        conn.execute("UPDATE llm_limit_categories SET storage_mb = 500 WHERE name = 'Базовый' AND storage_mb = 50")
+        for r in conn.execute("SELECT id, provider_id, model, is_default FROM llm_models WHERE max_output_tokens = 2048 "
+                              "AND (context_window >= 64000 OR window_state IS NULL AND context_window = 32000)").fetchall():
+            if _LONG_OUTPUT.search(str(r["model"]).lower()):
+                conn.execute("UPDATE llm_models SET max_output_tokens = 8192 WHERE id = ?", (r["id"],))
+                conn.execute("UPDATE llm_providers SET response_timeout = 180 WHERE id = ? AND response_timeout = 120", (r["provider_id"],))
+                if r["is_default"]:                      # форма провайдера хранит то же значение и при сохранении вернула бы прежнее
+                    conn.execute("UPDATE llm_providers SET max_tokens = 8192 WHERE id = ?", (r["provider_id"],))
+
+
 SEEDS = {"conversation_tokens": _seed_conversation_tokens, "default_limit_category": _seed_default_limit_category, "default_models": seed_default_models,
-         "raised_limits": _seed_raised_limits,
+         "raised_limits": _seed_raised_limits, "raised_output": _seed_raised_output,
          "dlp_rules": _seed_dlp_rules, "outbound_index": _seed_outbound_index}
 
 

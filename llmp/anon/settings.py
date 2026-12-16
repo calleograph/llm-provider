@@ -30,7 +30,7 @@ DEFAULTS = {
     "internal_custom_actions": "",   # JSON {категория: keep|mask|pseudonym} для профиля «Настраиваемый»
     "internal_person_format": "short",
     "internal_org_scope": "legal",
-    "internal_timeout": "120",
+    "internal_timeout": "300",
     "last_check_at": "",
     "last_check_ok": "",
     "last_check_message": "",
@@ -118,7 +118,7 @@ class AnonymizationSettings:
                              and all(isinstance(v, str) and v in INTERNAL_ACTIONS for v in d.values()))
             if not ok:
                 errors["internal_custom_actions"] = "Неизвестная категория или действие."
-        if not 5 <= php_int(values.get("internal_timeout", 120)) <= 600:
+        if not 5 <= php_int(values.get("internal_timeout", 300)) <= 600:
             errors["internal_timeout"] = "Допустимый диапазон: 5–600."
         for field, max_lines in {"internal_terms": 5000, "internal_exceptions": 5000, "internal_domains": 500}.items():
             text = str(values.get(field, ""))

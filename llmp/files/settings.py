@@ -5,17 +5,18 @@ files_*_path старых установок читаются, но не сох�
 from __future__ import annotations
 
 import re
+import threading
 
 from ..settings import AppSettings
 from .base import php_int
 
 PREFIX = "files_"
 DEFAULTS = {
-    "max_upload_mb": "10",
-    "max_extracted_chars": "200000",
+    "max_upload_mb": "50",
+    "max_extracted_chars": "2000000",
     "ocr_enabled": "1",
     "ocr_languages": "rus+eng",
-    "ocr_max_pages": "100",
+    "ocr_max_pages": "300",
     "tesseract_path": "/usr/bin/tesseract",
     "pdftotext_path": "/usr/bin/pdftotext",
     "pdftoppm_path": "/usr/bin/pdftoppm",
@@ -24,15 +25,17 @@ DEFAULTS = {
     "catdoc_path": "/usr/bin/catdoc",
     "tool_timeout": "120",
 }
-_RANGES = {"max_upload_mb": (1, 200), "max_extracted_chars": (1000, 5000000), "ocr_max_pages": (1, 500), "tool_timeout": (5, 1800)}
+_RANGES = {"max_upload_mb": (1, 120), "max_extracted_chars": (1000, 5000000), "ocr_max_pages": (1, 1000), "tool_timeout": (5, 1800)}
 
 
 class FileProcessingSettings:
     def __init__(self, app_settings: AppSettings):
         self.app_settings = app_settings
+        self._lock = threading.Lock()
 
     def get(self, name: str) -> str:
-        return str(self.app_settings.get(PREFIX + name, DEFAULTS.get(name, "")))
+        with self._lock:        # страницы распознаются в потоках, а соединение с базой одно: без очереди SQLite изредка отвечает ошибкой
+            return str(self.app_settings.get(PREFIX + name, DEFAULTS.get(name, "")))
 
     def all(self) -> dict[str, str]:
         return {k: self.get(k) for k in DEFAULTS}

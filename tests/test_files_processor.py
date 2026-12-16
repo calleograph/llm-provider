@@ -511,3 +511,74 @@ def test_letter_hidden_under_another_name_is_not_opened(env):
     text = env.process(env.file("m.eml", mail.as_bytes())).text
     assert "Вложение 1 (doc) не прочитано" in text
     env.assert_no_temp_left()
+
+
+def test_presentation_formats_and_templates(env, monkeypatch):
+    """ODP, DOCM и старый PPT: записи текста — UTF-16 и однобайтовые, образец слайда пропускается."""
+    import struct
+
+    import olefile
+
+    ns = 'xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+    odp = env.zip("a.odp", {"mimetype": "application/vnd.oasis.opendocument.presentation", "content.xml": f"<o:doc {ns}><text:p>План отгрузок</text:p></o:doc>"})
+    assert env.process(odp).text == "План отгрузок"
+    docm = env.zip("a.docm", {"word/document.xml": f"<w:document {NS_W}><w:body><w:p><w:r><w:t>Приказ</w:t></w:r></w:p></w:body></w:document>"})
+    assert env.process(docm).text == "Приказ"
+
+    record = lambda kind, data, container=False: struct.pack("<HHI", 0xF if container else 0, kind, len(data)) + data  # noqa: E731
+    stream = (record(0x03F8, record(0x0FA8, b"Click to edit"), True)
+              + record(0x03EE, record(0x0FA0, "Итоги\x0bквартала".encode("utf-16-le")) + record(0x0FA8, b"Q3"), True) + b"\0\0")
+
+    class Ole:
+        def __init__(self, *_): pass
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def listdir(self, **_): return [["PowerPoint Document"]]
+        def openstream(self, _): return __import__("io").BytesIO(stream)
+
+    monkeypatch.setattr(olefile, "OleFileIO", Ole)
+    assert env.process(env.file("a.ppt", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 64)).text == "Итоги\nквартала\n\nQ3"
+
+
+@pytest.mark.parametrize("order,mark", [("<", b"II*\0"), (">", b"MM\0*")])
+def test_tiff_pages_are_counted_and_loop_is_safe(tmp_path, order, mark):
+    import struct
+    from llmp.files.extractors import _tiff_pages
+    ifd = lambda following: struct.pack(order + "H", 1) + b"\0" * 12 + struct.pack(order + "I", following)  # noqa: E731
+    (tmp_path / "two.tif").write_bytes(mark + struct.pack(order + "I", 8) + ifd(26) + ifd(0))
+    (tmp_path / "loop.tif").write_bytes(mark + struct.pack(order + "I", 8) + ifd(8))
+    (tmp_path / "cut.tif").write_bytes(mark + struct.pack(order + "I", 900))
+    assert [_tiff_pages(str(tmp_path / n)) for n in ("two.tif", "loop.tif", "cut.tif")] == [2, 1, 1]
+
+
+def test_parallel_pages_keep_order_report_progress_and_stop_on_error(env):
+    """Настройки читаются из потоков через одно соединение с базой: без очереди SQLite изредка отвечал ошибкой."""
+    from llmp.files.base import OcrEngine, ocr_progress
+    seen = []
+    token = ocr_progress.set(lambda done, total: seen.append((done, total)))
+    try:
+        assert OcrEngine.parallel(lambda n: [env.settings.get("tool_timeout") for _ in range(200)] and n * 2, list(range(40))) == [n * 2 for n in range(40)]
+    finally:
+        ocr_progress.reset(token)
+    assert seen == [(n, 40) for n in range(1, 41)]
+    started = []
+
+    def fail(n):
+        started.append(n)
+        raise FileProcessingException("ocr_failed")
+
+    with pytest.raises(FileProcessingException):
+        OcrEngine.parallel(fail, list(range(5000)))
+    assert len(started) < 5000, "после отказа остальные страницы не распознаются"
+
+
+def test_scan_already_recognized_by_the_scanner_is_not_recognized_again(env, tmp_path):
+    """Полный русский слой поверх скана — OCR не нужен; короткий (штамп электронной подписи) или латиница — нужен."""
+    from llmp.files.extractors import PdfExtractor
+    tool = tmp_path / "pdfimages"
+    row = "{} {} image 1654 2339 gray 1 8 jpeg no {} 0 200 200 300K 8%"
+    tool.write_text("#!/bin/sh\ncat <<'E'\nhead\n----\n" + "\n".join(row.format(n, n, n + 10) for n in (1, 2, 3)) + "\nE\n")
+    tool.chmod(0o700)
+    env.settings.save({"pdfimages_path": str(tool)})
+    pages = ["договор поставки " * 100, "Документ подписан электронной подписью " * 5, "flOroBOP nocTaBKM " * 100]
+    assert PdfExtractor(env.settings, None)._illustrated("x.pdf", pages, 5) == [1, 2]

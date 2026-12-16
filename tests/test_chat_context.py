@@ -103,6 +103,14 @@ def test_prompt_layers_have_priority_order_and_sources_are_data():
     assert "не отменяют разделы 1–2" in p
 
 
+def test_project_chat_gets_default_rules_even_without_own_instructions():
+    """Умолчания проекта действуют в каждом его чате и стоят перед указаниями проекта; в обычном чате их нет."""
+    assert prompt.PROJECT_BASE not in prompt.build({})
+    assert "# 5." in prompt.build({"in_project": True}) and prompt.PROJECT_BASE in prompt.build({"in_project": True})
+    p = prompt.build({"in_project": True, "project": "Отвечай таблицами"})
+    assert p.find(prompt.PROJECT_BASE) < p.find("важнее умолчаний выше") < p.find("Отвечай таблицами")
+
+
 def test_chunk_slices_long_paragraph_like_php_loop():
     """Срезы фиксированной длины дают те же куски, что прежний цикл PHP «отрезать 1500 и повторить»."""
     def php_loop(text):
@@ -133,6 +141,9 @@ def test_context_builder_matches_php_output(monkeypatch):
     Сверяется логика сборки, поэтому базовые правила — текстом 1.x (подсказки про выгрузку в Word, 2.2.4, там не было)."""
     from llmp import prompt
     monkeypatch.setattr(prompt, "BASE", prompt.BASE.split("\nЧат сам превращает твой ответ")[0])
+    texts_1x = json.loads((Path(__file__).parent / "data" / "prompt_styles_1x.json").read_text())
+    monkeypatch.setattr(prompt, "STYLE_BASE", texts_1x["base"])
+    monkeypatch.setattr(prompt, "STYLES", {k: (v[0], texts_1x["styles"][k]) for k, v in prompt.STYLES.items()})
     golden = json.loads((Path(__file__).parent / "data" / "context_builder_php.json").read_text())
 
     def blocks(system: str) -> tuple[str, list[str]]:

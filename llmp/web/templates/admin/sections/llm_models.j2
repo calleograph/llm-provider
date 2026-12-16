@@ -77,7 +77,7 @@
       {% set auto_window = editing is none or not editing.context_window or editing.window_state == 'auto' or (edit_id > 0 and not editing.window_state and editing.context_window == 32000) %}
       <input class="text-input" type="number" id="m_ctx" name="context_window" value="{{ '' if auto_window else f('context_window') }}" placeholder="{{ 'авто: ' ~ num(editing.context_window) if auto_window and editing is not none and editing.context_window else 'авто — узнать у провайдера' }}">{{ err('context_window') }}</div>
     <div class="field"><label class="field-label" for="m_out">Макс. длина ответа, токенов</label>
-      <input class="text-input" type="number" id="m_out" name="max_output_tokens" value="{{ f('max_output_tokens', 2048) }}">{{ err('max_output_tokens') }}</div>
+      <input class="text-input" type="number" id="m_out" name="max_output_tokens" value="{{ f('max_output_tokens', 8192) }}">{{ err('max_output_tokens') }}</div>
     <div class="field"><label class="field-label" for="m_temp">Температура (пусто — по умолчанию)</label>
       <input class="text-input" id="m_temp" name="temperature" inputmode="decimal" value="{{ f('temperature') }}" placeholder="0.3">{{ err('temperature') }}</div>
     <div class="field"><label class="field-label" for="m_prio">Приоритет (меньше — раньше)</label>

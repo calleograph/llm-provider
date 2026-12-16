@@ -22,7 +22,8 @@ sanitize_project_env; load_env "$ENV_FILE"; validate_project_name
 X="$DATA_ROOT/updater"; UNIT="llmprov-updater-${COMPOSE_PROJECT_NAME}"
 STOP_EARLY=0; trap 'STOP_EARLY=1' INT TERM
 
-json_status() { printf '{"state":"%s","action":"%s","at":"%s","message":"%s"}\n' "$1" "$2" "$(date -u +%FT%TZ)" "$(printf '%s' "$3" | tr '"\n' "' " | head -c 300)" > "$X/status.json.tmp" && mv -f "$X/status.json.tmp" "$X/status.json"; chmod 644 "$X/status.json"; }
+# Сообщение — вывод чужих команд: без управляющих символов и «\», обрезка не посреди русской буквы — иначе status.json не читается.
+json_status() { printf '{"state":"%s","action":"%s","at":"%s","message":"%s"}\n' "$1" "$2" "$(date -u +%FT%TZ)" "$(printf '%s' "$3" | LC_ALL=C tr '"\\\000-\037' "'/ " | head -c 300 | iconv -c -f UTF-8 -t UTF-8 2>/dev/null)" > "$X/status.json.tmp" && mv -f "$X/status.json.tmp" "$X/status.json"; chmod 644 "$X/status.json"; }
 
 parse_request() { # → ACTION, FILE_ARG, TIME_ARG; отказ при любом отклонении
   local f="$1" line k v

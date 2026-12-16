@@ -5,19 +5,20 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 import pytest
 from fastapi.testclient import TestClient
 
 from kit import create_domain, create_provider
 from kit_anon import ANON_HOST, service_reply, use_service
-from llmp import db, paths
+from llmp import db, paths, stash
 from llmp.chat import ChatUser, session_login
 from llmp.domain import DomainGroupRepository
 from llmp.http import FakeHttpTransport, HttpResponse
 from llmp.module import LlmModule
 from llmp.security import COOKIE, Session, SessionStore, csrf_token
-from llmp.web import chat_routes
+from llmp.web import chat_routes, jobs
 from llmp.web.app import create_app
 
 
@@ -186,7 +187,7 @@ def test_upload_goes_through_temp_file_and_is_removed(web):
     leftovers = [f for f in os.listdir(paths.llm_tmp())] if paths.llm_tmp().exists() else []
     assert leftovers == [], "временные файлы загрузки удалены"
 
-    many = [("files[]", (f"n{i}.txt", b"x", "text/plain")) for i in range(6)]
+    many = [("files[]", (f"n{i}.txt", b"x", "text/plain")) for i in range(11)]
     assert web.post("send", {"text": "x", "provider_id": str(web.provider_id)}, files=many).json()["code"] == "too_many_files"
     two = [("file[]", ("a.txt", b"a", "text/plain")), ("file[]", ("b.txt", b"b", "text/plain"))]
     assert web.post("project_source_add", {"project_id": "1"}, files=two).json()["code"] == "multiple_files"
@@ -305,3 +306,66 @@ def test_user_flags_unmasked_message_for_admin_review(web):
     t, period = Telemetry(web.conn), {"since": "2000-01-01", "until": "2999-01-01"}
     rows = t.query({**period, "review": "user"})["rows"]
     assert len(rows) == 1 and rows[0]["user_flag_at"] and t.counts(period)["todo"] == 1 and t.counts(period)["user_flags"] == 1
+
+
+def test_attach_reads_file_before_send_and_text_is_stored_encrypted(web):
+    web.login()
+    r = web.post("attach", files={"file": ("note.txt", "Отчёт подготовил Иванов.".encode(), "text/plain")})
+    assert r.status_code == 200, r.text
+    token = r.json()["token"]
+    stored = [f.read_bytes() for f in paths.llm_tmp().iterdir()]
+    assert len(stored) == 1 and "Иванов".encode() not in stored[0], "на диске — только зашифрованный текст, самого файла нет"
+    assert stash.get("file", "другой", token) is None, "чужой номер не открывается"
+
+    send = {"text": "Сократи", "provider_id": str(web.provider_id), "attachments[]": [token]}
+    web.answer = None          # сбой модели: текст вложения остаётся для повтора
+    assert web.post("send", send).status_code >= 500
+    web.answer = "Ответ"
+    r = web.post("send", send)
+    assert r.status_code == 200, r.text
+    message = r.json()["user_message"]
+    assert message["attachment_type"] == "txt" and "Отчёт подготовил" in message["content"] and "Иванов" not in message["content"]
+    assert list(paths.llm_tmp().iterdir()) == [], "после отправки текст удалён"
+    assert web.post("send", send).json()["code"] == "attachment_expired"
+    assert web.post("send", {**send, "attachments[]": ["../../app.sqlite"]}).json()["code"] == "attachment_expired"
+
+
+def test_long_request_answers_202_then_result_and_is_not_repeated(web, monkeypatch):
+    """Ответ модели дольше ожидания одного запроса: 202, затем итог по номеру; повтор того же номера второй раз не отправляет."""
+    web.login()
+    monkeypatch.setattr(jobs, "WAIT_S", 0.2)
+    real, calls = web.transport.handler, []
+
+    def slow(r):
+        if ANON_HOST not in r.url:
+            calls.append(r.url)
+            time.sleep(1)
+        return real(r)
+
+    web.transport.handler = slow
+    job, data = "ab" * 16, {"text": "Вопрос", "provider_id": str(web.provider_id)}
+    with web.client:       # один цикл событий на все запросы, как у сервера
+        first = web.post("send", data, headers={"X-Job": job})
+        assert (first.status_code, first.json()) == (202, {"job": job, "progress": []})
+        assert web.post("send", data, headers={"X-Job": job}).status_code == 202
+        for _ in range(40):
+            r = web.get("job", id=job)
+            if r.status_code != 202:
+                break
+        assert r.status_code == 200 and r.json()["assistant_message"]["content"] == "Ответ"
+        assert web.post("send", data, headers={"X-Job": job}).json() == r.json()
+    assert len(calls) == 1
+    assert (web.get("job", id="cd" * 16).status_code, web.get("job", id="../x").status_code) == (404, 404)
+    run = next(paths.llm_tmp().glob("*.run"))
+    os.unlink(str(run)[:-4])
+    os.utime(run, (1, 1))
+    assert web.get("job", id=job).json()["code"] == "job_lost", "процесс, выполнявший запрос, перезапущен"
+    stash.cleanup()
+    assert list(paths.llm_tmp().iterdir()) == []
+
+
+def test_job_keeps_error_status(web):
+    web.login()
+    with web.client:
+        r = web.post("attach", files={"file": ("empty.txt", b" ", "text/plain")}, headers={"X-Job": "ef" * 16})
+    assert (r.status_code, r.json()["code"]) == (422, "file_empty_content")

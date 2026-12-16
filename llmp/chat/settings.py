@@ -23,8 +23,8 @@ DEFAULTS = {
     # Срок хранения неиспользуемых диалогов, дней (0 — бессрочно).
     "retention_days": "0",
     # Суммарный объём источников проекта (символов обезличенного текста) — уходит в каждый запрос проекта.
-    "project_sources_max_chars": "30000",
-    "project_sources_max_files": "3",
+    "project_sources_max_chars": "300000",
+    "project_sources_max_files": "10",
     # Блоки инструкций проекта: число блоков и длина одного блока.
     "project_instructions_max_blocks": "5",
     "project_instruction_max_chars": "2000",

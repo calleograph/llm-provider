@@ -286,9 +286,9 @@ def test_usage_refund_cannot_go_below_zero(env):
 
 
 def test_storage_quota_status_and_refusal(env):
-    """Квота хранения: категория по умолчанию 50 МБ, щедрейшая групповая, отказ 507 при превышении."""
+    """Квота хранения: категория по умолчанию 500 МБ, щедрейшая групповая, отказ 507 при превышении."""
     s = env.storage.status(OWNER, env.user.group_ids)
-    assert s["limit_bytes"] == 50 * 1024 * 1024 and s["source"] == "default:Базовый" and s["percent"] == 0.0
+    assert s["limit_bytes"] == 500 * 1024 * 1024 and s["source"] == "default:Базовый" and s["percent"] == 0.0
     small = env.categories.create("Малый", "day", 100, 1, False)
     env.usage.set_limit_category(OWNER, small)
     cid = env.conversations.create(OWNER, "Т", env.provider_id)
@@ -365,7 +365,7 @@ def test_chat_session_login_timeouts_and_logout(env, monkeypatch):
 def test_chat_settings_defaults_and_validation(conn):
     """Значения по умолчанию, сохранение только известных ключей, проверка диапазонов."""
     cs = ChatSettings(AppSettings(conn))
-    assert cs.get("project_sources_max_files") == "3" and cs.get("styles_allowed").startswith("balanced,")
+    assert cs.get("project_sources_max_files") == "10" and cs.get("styles_allowed").startswith("balanced,")
     cs.save({"project_sources_max_files": 2, "unknown": "x"})
     assert cs.all()["project_sources_max_files"] == "2" and "unknown" not in cs.all()
     errors = ChatSettings.validate({"system_prompt": "a" * 8001, "limit_period": "year", "retention_days": "5000", "history_max_chars": "abc"})

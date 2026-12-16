@@ -18,7 +18,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import FormData, UploadFile
 
-from .. import compact, db, errors, paths
+from .. import compact, db, errors, paths, stash
 from ..chat import ChatException, ChatUser, session_current, session_login, session_logout
 from ..chat.service import ChatService
 from ..chat.settings import php_int
@@ -28,13 +28,14 @@ from ..ldap.client import LdapErrorCode as L, LdapException
 from ..logs import LlmEventLog
 from ..module import LlmModule
 from ..security import RateLimiter, csrf_rotate, csrf_verify
+from . import jobs
 from .core import Ctx, ctx, json_response, module_for, render, session_write_close
 
 router = APIRouter()
 log = logging.getLogger("llmp")
 
 POST_MAX_BYTES = 130 * 1024 * 1024     # post_max_size PHP-образа (согласован с client_max_body_size nginx)
-UPLOAD_MAX_BYTES = 25 * 1024 * 1024    # upload_max_filesize: больший файл — ошибка загрузки too_large
+UPLOAD_MAX_BYTES = 125 * 1024 * 1024   # больший файл — ошибка загрузки too_large; предел администратора (FILE_MAX_UPLOAD_MB) — не выше
 PHP_WS = " \t\n\r\0\x0b"
 _CONTROL = re.compile(r"[\x00-\x1F\x7F]+")
 _E = LlmEventLog
@@ -271,7 +272,22 @@ async def api(request: Request):
             return _error(403, "Сеанс устарел, обновите страницу.", "csrf")
     # Данные сессии больше не меняются — сохраняем сейчас: долгий запрос к LLM не перезапишет сессию после ответа.
     session_write_close(c)
+    if request.method == "GET" and request.query_params.get("action") == "job":
+        job = request.query_params.get("id", "")
+        return await jobs.poll(user.owner_key(), job) if jobs.JOB_ID.fullmatch(job) else _error(404, "Запрос не найден.", "job_lost")
+    job = request.headers.get("x-job", "")
+    if form is not None and jobs.JOB_ID.fullmatch(job):
+        return await jobs.start(user.owner_key(), job, lambda: _in_background(request, c, user, form))
     return await run_in_threadpool(_api, request, c, user, form)
+
+
+def _in_background(request: Request, c: Ctx, user: ChatUser, form: FormData) -> Response:
+    """Соединение запроса закроется раньше, чем закончится работа, — своё."""
+    conn = db.connect(request.app.state.db_path)
+    try:
+        return _api(request, c, user, form, conn)
+    finally:
+        conn.close()
 
 
 def _maintain(app, user: ChatUser, task: dict) -> None:
@@ -285,8 +301,8 @@ def _maintain(app, user: ChatUser, task: dict) -> None:
         conn.close()
 
 
-def _api(request: Request, c: Ctx, user: ChatUser, form: FormData | None):
-    llm = module_for(request)
+def _api(request: Request, c: Ctx, user: ChatUser, form: FormData | None, conn=None):
+    llm = module_for(request, conn)
     action = request.query_params.get("action", "")
     route = f"{request.method} {action}"
     owner = user.owner_key()
@@ -394,13 +410,23 @@ def _api(request: Request, c: Ctx, user: ChatUser, form: FormData | None):
         if route == "GET search":
             return json_response({"results": conversations.search(owner, q.get("q", ""))})
 
+        if route == "POST attach":
+            # файл читается сразу, как его приложили: к отправке текст уже готов, а ошибка видна до неё
+            f = uploads.one(form, "file")
+            return json_response(chat.attach(user, ip, f)) if f else _error(422, "Файл не получен.", "empty")
+
+        if route == "POST attach_drop":
+            stash.drop("file", owner, _s(form, "token"))
+            return json_response({"ok": True})
+
         if route == "POST send":
             # OCR, обезличивание и ответ модели могут занимать минуты; таймауты шагов заданы в админке.
             cid = php_int(_s(form, "conversation_id", "0"))
             pid = php_int(_s(form, "project_id", "0"))
             mid = php_int(_s(form, "model_id", "0"))
             result = chat.send(user, ip, cid if cid > 0 else None, php_int(_s(form, "provider_id", "0")), _s(form, "text"),
-                               uploads.many(form, "files"), pid if pid > 0 else None, _s(form, "skip_anonymization") not in ("", "0"),
+                               [*uploads.many(form, "files"), *({"token": t} for t in form.getlist("attachments[]") if isinstance(t, str))],
+                               pid if pid > 0 else None, _s(form, "skip_anonymization") not in ("", "0"),
                                mid if mid > 0 else None)
             maintenance = result.pop("maintenance", None)
             if maintenance is None:

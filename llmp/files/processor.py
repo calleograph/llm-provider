@@ -14,7 +14,7 @@ from typing import Callable, TypeVar
 
 from .. import paths
 from .base import ExtractedFile, ExtractionResult, FileProcessingException, OcrEngine, StagedFile, TextNormalizer, php_int
-from .extractors import (OLE, DocExtractor, ImageOcrExtractor, MailExtractor, OdtExtractor, OoxmlExtractor, PdfExtractor, PlainTextExtractor,
+from .extractors import (OLE, DocExtractor, ImageOcrExtractor, MailExtractor, OdtExtractor, OoxmlExtractor, PdfExtractor, PlainTextExtractor, PptExtractor,
                          TableExtractor, ZipPackage, _ext)
 from .settings import FileProcessingSettings
 
@@ -23,7 +23,7 @@ STALE_SECONDS = 3600
 
 
 _PACKAGES = {"word/document.xml": "docx", "xl/workbook.xml": "xlsx", "xl/workbook.bin": "xlsb", "ppt/presentation.xml": "pptx"}
-_STREAMS = {"EncryptedPackage": "", "__properties_version1.0": "msg", "WordDocument": "doc", "Workbook": "xls", "Book": "xls"}
+_STREAMS = {"EncryptedPackage": "", "__properties_version1.0": "msg", "WordDocument": "doc", "Workbook": "xls", "Book": "xls", "PowerPoint Document": "ppt"}
 
 
 def actual_extension(path: str, extension: str, head: bytes) -> str:
@@ -33,6 +33,8 @@ def actual_extension(path: str, extension: str, head: bytes) -> str:
             return "ods"
         if b"application/vnd.oasis.opendocument.text" in head:
             return "odt"
+        if b"application/vnd.oasis.opendocument.presentation" in head:
+            return "odp"
         package = ZipPackage(path)
         try:
             found = next((ext for name, ext in _PACKAGES.items() if package.has(name)), "bin")
@@ -78,7 +80,7 @@ class FileProcessor:
     def with_defaults(cls, settings: FileProcessingSettings, tmp_root: str | None = None) -> "FileProcessor":
         ocr = OcrEngine(settings)
         processor = cls(settings, tmp_root or str(paths.llm_tmp()))
-        for extractor in (PlainTextExtractor(), OoxmlExtractor(settings, ocr), DocExtractor(settings), OdtExtractor(ocr), TableExtractor(settings),
+        for extractor in (PlainTextExtractor(), OoxmlExtractor(settings, ocr), DocExtractor(settings), PptExtractor(), OdtExtractor(ocr), TableExtractor(settings),
                           PdfExtractor(settings, ocr), ImageOcrExtractor(ocr), MailExtractor(processor)):
             processor.register(extractor)
         return processor

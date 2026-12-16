@@ -138,7 +138,8 @@
           <p class="gpt-panel-title">Инструкции проекта</p>
           <p class="gpt-panel-hint">
             Как модели работать во всех чатах проекта: роль, задача, требования к ответу. Это постоянная часть
-            каждого запроса — пишите коротко. Перед сохранением текст обезличивается.
+            каждого запроса — пишите коротко. Полнота ответа, ссылки на пункты материалов и единые термины уже заданы
+            по умолчанию. Перед сохранением текст обезличивается.
           </p>
           <label class="field-label" for="projectDescription">О проекте — одной фразой</label>
           <textarea class="text-input gpt-textarea-short" id="projectDescription" rows="2" maxlength="1000" placeholder="Например: подготовка договора поставки для юридического отдела"></textarea>
@@ -305,7 +306,7 @@
           <button type="button" class="btn btn-small btn-ghost" id="dictationCancel">Отмена</button>
         </div>
         <div class="gpt-composer-row">
-          <label class="gpt-icon-btn gpt-attach" title="Приложить файлы (до 5) — или перетащите, или вставьте скриншот через Ctrl+V">
+          <label class="gpt-icon-btn gpt-attach" title="Приложить файлы (до 10) — или перетащите, или вставьте скриншот через Ctrl+V">
             {{ icon('<path d="m21 12-8.5 8.5a5 5 0 0 1-7-7L14 5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4L15.5 8"/>') }}
             <input type="file" id="chatFile" class="gpt-file-input" accept="{{ accept }}" multiple>
           </label>

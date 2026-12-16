@@ -274,6 +274,7 @@ STEPS: list[tuple[str, ...]] = [
     ("column", 'llm_projects', 'settings TEXT'),
     ("column", 'llm_models', 'system_hint TEXT'),
     ("column", 'llm_models', 'window_state TEXT'),   # context_window: auto — узнано у провайдера, manual — задал администратор, NULL — ещё не выяснено
+    ("seed", 'raised_output'),
     ("column", 'llm_conversations', 'instructions_z BLOB'),
     ("column", 'llm_conversations', 'style TEXT'),
     ("column", 'llm_users', 'style TEXT'),

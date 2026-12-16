@@ -7,6 +7,7 @@ import io
 import os
 import re
 import shutil
+import struct
 import tempfile
 import time
 import zipfile
@@ -176,7 +177,7 @@ class OoxmlExtractor:
         self.ocr = ocr
 
     def extensions(self) -> list[str]:
-        return ["docx", "pptx"]
+        return ["docx", "pptx", "docm", "dotx", "pptm", "ppsx"]      # по содержимому это те же DOCX и PPTX (actual_extension)
 
     def matches_signature(self, head: bytes) -> bool:
         return head.startswith(b"PK\x03\x04")
@@ -206,10 +207,10 @@ class OdtExtractor:
         self.ocr = ocr
 
     def extensions(self) -> list[str]:
-        return ["odt"]
+        return ["odt", "odp"]
 
     def matches_signature(self, head: bytes) -> bool:
-        return head.startswith(b"PK\x03\x04") and b"application/vnd.oasis.opendocument.text" in head
+        return head.startswith(b"PK\x03\x04") and re.search(rb"application/vnd\.oasis\.opendocument\.(?:text|presentation)", head) is not None
 
     def extract(self, path: str, work_dir: str) -> ExtractionResult:
         package = ZipPackage(path)
@@ -225,7 +226,7 @@ class OdtExtractor:
                         sections.append(text)
             text = TextNormalizer.clean("\n\n".join(sections))
             images = [n for n in package.names() if re.fullmatch(r"Pictures/[^/]+\.(?:png|jpe?g|tiff?|bmp)", n, re.I)]
-            return _ocr_images(package, self.ocr, images, text, work_dir, "odt")
+            return _ocr_images(package, self.ocr, images, text, work_dir, _ext(path))
         finally:
             package.close()
 
@@ -389,6 +390,8 @@ class PdfExtractor:
 
     SCANNED_PAGE_THRESHOLD = 20   # меньше непробельных символов — страница считается сканом
     IMAGE_SQ_INCHES = 3.0         # меньше — логотип, подпись, значок
+    PAGE_SQ_INCHES = 80.0         # изображение почти во весь лист A4
+    PAGE_PIXELS = 2600            # ~220 dpi для A4
 
     def __init__(self, settings: FileProcessingSettings, ocr: OcrEngine):
         self.settings = settings
@@ -427,19 +430,19 @@ class PdfExtractor:
         def recognize(index: int) -> str | None:
             number = str(index + 1)
             prefix = f"{work_dir}/pdf-page-{number}"
-            # длинная сторона 3500 точек — 300 dpi для A4; чертёж A0 не превращается в картинку на сотни мегабайт
-            render = ProcessRunner.run([pdftoppm, "-scale-to", "3500", "-gray", "-f", number, "-l", number, "-png", "-singlefile", path, prefix], timeout)
+            # длинная сторона PAGE_PIXELS — чертёж A0 не превращается в картинку на сотни мегабайт; PGM, а не PNG: сжатие занимало треть времени
+            render = ProcessRunner.run([pdftoppm, "-scale-to", str(self.PAGE_PIXELS), "-gray", "-f", number, "-l", number, "-singlefile", path, prefix], timeout)
             try:
-                if render["exit"] != 0 or not os.path.isfile(prefix + ".png"):
+                if render["exit"] != 0 or not os.path.isfile(prefix + ".pgm"):
                     raise FileProcessingException("ocr_failed", f"pdftoppm exit={render['exit']} для страницы {number}")
-                return self.ocr.recognize(prefix + ".png")
+                return self.ocr.recognize(prefix + ".pgm")
             except FileProcessingException:
                 if index in taken:
                     return None
                 raise
             finally:
-                if os.path.exists(prefix + ".png"):
-                    os.unlink(prefix + ".png")
+                if os.path.exists(prefix + ".pgm"):
+                    os.unlink(prefix + ".pgm")
 
         todo = sorted([*scanned, *taken])
         skipped = len(mixed) - len(taken)
@@ -474,7 +477,9 @@ class PdfExtractor:
             for r in rows:
                 if uses[r[10]] <= 3 and int(r[12]) and int(r[13]):       # повторяется на многих страницах — фон или бланк
                     area[int(r[0]) - 1] += int(r[3]) / int(r[12]) * int(r[4]) / int(r[13])
-            found |= {i for i, inches in area.items() if inches >= self.IMAGE_SQ_INCHES and i < len(pages)}
+            # скан во весь лист, который сканер уже распознал (полный русский слой), второй раз не распознаётся; штамп подписи поверх скана короче
+            found |= {i for i, inches in area.items() if inches >= self.IMAGE_SQ_INCHES and i < len(pages)
+                      and not (inches >= self.PAGE_SQ_INCHES and len(re.findall(r"[а-яё]", pages[i], re.I)) >= 1000)}
         return sorted(found)
 
     @staticmethod
@@ -516,6 +521,36 @@ class DocExtractor:
             locked = re.search(r"encrypt|password", result["stderr"], re.I)
             error = FileProcessingException("encrypted" if locked else "extraction_failed", f"{command[0]} exit={result['exit']}")
         raise error
+
+
+class PptExtractor:
+    """Старый формат PowerPoint (.ppt): текст слайдов и заметок — записи TextCharsAtom и TextBytesAtom потока документа; картинки не
+    распознаются."""
+
+    def extensions(self) -> list[str]:
+        return ["ppt"]
+
+    def matches_signature(self, head: bytes) -> bool:
+        return head.startswith(OLE)
+
+    def extract(self, path: str, work_dir: str) -> ExtractionResult:
+        import olefile
+
+        try:
+            with olefile.OleFileIO(path) as ole:
+                data = ole.openstream("PowerPoint Document").read()
+        except Exception as e:  # noqa: BLE001 — файл повреждён: olefile сообщает об этом по-разному
+            raise FileProcessingException("extraction_failed", f"PPT: {type(e).__name__}") from None
+        texts, position = [], 0
+        while position + 8 <= len(data):
+            flags, kind, size = struct.unpack_from("<HHI", data, position)
+            position += 8
+            if flags & 0xF == 0xF and kind != 0x03F8:      # контейнер: его записи идут следом; образец слайда («Click to edit…») пропускается
+                continue
+            if kind in (0x0FA0, 0x0FA8):
+                texts.append(data[position:position + size].decode("utf-16-le" if kind == 0x0FA0 else "cp1252", "replace").replace("\x0b", "\n"))
+            position += size
+        return ExtractionResult("\n\n".join(texts))
 
 
 class MailExtractor:
@@ -647,10 +682,33 @@ class ImageOcrExtractor:
         self.ocr = ocr
 
     def extensions(self) -> list[str]:
-        return ["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"]
+        return ["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif"]
 
     def matches_signature(self, head: bytes) -> bool:
-        return head.startswith((b"\x89PNG", b"\xff\xd8\xff", b"II*\0", b"MM\0*", b"BM")) or head[:4] == b"RIFF" and head[8:12] == b"WEBP"
+        return head.startswith((b"\x89PNG", b"\xff\xd8\xff", b"II*\0", b"MM\0*", b"BM", b"GIF8")) or head[:4] == b"RIFF" and head[8:12] == b"WEBP"
 
     def extract(self, path: str, work_dir: str) -> ExtractionResult:
-        return ExtractionResult(self.ocr.recognize(path), True, 1, 1)
+        pages = _tiff_pages(path)
+        self.ocr.assert_within_limit(pages)
+        texts = self.ocr.parallel(lambda page: self.ocr.recognize(path, page if pages > 1 else None), list(range(pages)))
+        return ExtractionResult("\n\n".join(texts), True, pages, pages)
+
+
+def _tiff_pages(path: str) -> int:
+    """Страниц в TIFF (цепочка каталогов IFD); у остальных форматов и у BigTIFF — одна."""
+    with open(path, "rb") as fh:
+        head = fh.read(8)
+        order = {b"II*\0": "<", b"MM\0*": ">"}.get(head[:4])
+        if order is None:
+            return 1
+        offset, seen = struct.unpack(order + "I", head[4:])[0], set()
+        while offset and offset not in seen:
+            seen.add(offset)
+            fh.seek(offset)
+            count = fh.read(2)
+            if len(count) < 2:
+                break
+            fh.seek(offset + 2 + 12 * struct.unpack(order + "H", count)[0])
+            following = fh.read(4)
+            offset = struct.unpack(order + "I", following)[0] if len(following) == 4 else 0
+    return max(1, len(seen))

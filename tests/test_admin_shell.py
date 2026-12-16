@@ -418,8 +418,24 @@ def test_updates_section_check_update_and_progress(admin, monkeypatch, tmp_path)
     page = admin.get("/admin/index.php?section=updates").text
     assert "Обновить проект до 2.1.0" not in page and 'data-running="0"' in page
     assert "e41e33be597c → 85ee5bd00000" in page and page.count("badge badge-active\">успешно") == 1, "в истории — записи update.sh, без дублей помощника"
+    assert "проверка ещё не выполнялась" not in page and "Установлена актуальная версия" in page, "обновление само сверилось с GitHub"
     maint = admin.get("/admin/index.php?section=maintenance").text
     assert 'value="update"' not in maint, "обновление — только в своём разделе"
+
+    # помощник до 2.4.1 обрезал сообщение посреди русской буквы и пропускал управляющие символы: итог проверки терялся
+    (x / "last-output.txt").write_text("Канал: релизы\nУстановлено: 2.0.0 · e41e33be597c\nДоступно:    2.2.0 · 85ee5bd00001 (v2.2.0)\n")
+    (x / "status.json").write_bytes('{"state":"done","action":"check","at":"2026-11-15T20:00:00Z","message":"\t\x1b[1mверси'.encode() + b'\xd1"}')
+    assert "Обновить проект до 2.2.0" in admin.get("/admin/index.php?section=updates").text
+    # обновление из терминала: status.json прежний, история — новая
+    with (x / "history.jsonl").open("a") as f:
+        f.write('{"at":"2026-11-15T20:30:00Z","action":"update","result":"ok","from":"85ee5bd00000","to":"85ee5bd00001","detail":""}\n')
+    assert "Обновить проект до 2.2.0" not in admin.get("/admin/index.php?section=updates").text
+    with (x / "history.jsonl").open("a") as f:
+        f.write('{"at":"2026-11-15T20:40:00Z","action":"rollback","result":"ok","to":"85ee5bd00000","from":"85ee5bd00001"}\n')
+    assert "проверка ещё не выполнялась" in admin.get("/admin/index.php?section=updates").text, "после отката — новая проверка"
+    # запрос забран, status.json ещё прежний — операция идёт, страница её дождётся
+    (x / "request.processing").write_text("action=check\n")
+    assert admin.get("/admin/index.php?section=updates&action=log").json()["running"]
 
 
 def test_updates_auto_update_schedule(admin, monkeypatch, tmp_path):

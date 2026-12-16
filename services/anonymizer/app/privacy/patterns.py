@@ -66,6 +66,8 @@ HOST_TOKEN = re.compile(r"(?<![\w.@/\\-])[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+){1
 PHONE_INTL = re.compile(r"(?<![\w+])\+(?:[1-689]\d{0,2})(?:[\s.-]?\(?\d{1,4}\)?){2,5}(?![\w])")
 PHONE = re.compile(r"(?<![\w+])(?:\+7|8|\+\d{1,3})[\s(.-]{0,2}\d{3}[\s).-]{0,2}\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)|(?<![\w/.-])\d{3}-\d{2}-\d{2}(?![\w-])")
 IPV4 = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?(?!\d|\.\d)")
+_SECTION_LINE = re.compile(r"(?m)^[ \t#*|]*(?P<v>[1-9]\d?(?:\.[1-9]\d?){2,})(?:(?P<mark>[.)])(?=\s|\*|$|[А-ЯЁа-яё])|(?=[ \t]+[^\W\d_]|\*))")
+_SECTION_REF = re.compile(r"(?i)(?<!\w)(?:п|пп|пункт\w*|подпункт\w*|раздел\w*)\.?\s*(?P<v>[1-9]\d?(?:\.[1-9]\d?){3}(?:\s*(?:,|;|и|–|—|-)\s*[1-9]\d?(?:\.[1-9]\d?){3})*)(?![\d/]|\.\d)")
 IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{0,4}:){2,7}[0-9a-fA-F]{0,4}(?:/\d{1,3})?(?![\w:])")      # проверяется ipaddress: «10:30:00» не адрес
 MAC = re.compile(r"(?<![\w:-])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![\w:-])")
 URL = re.compile(r"\b(?:https?|ftp|smb|ldaps?|ssh|rdp)://[^\s<>\"'«»]+", re.I)
@@ -136,7 +138,18 @@ ADDRESS = re.compile(r"(?:\b\d{6},\s*)?(?:г\.|город)\s*[А-ЯЁ][а-яё-]
                      r"|(?<![\w-])(?:ул\.?|улица|пр-т|проспект|пер\.?|переулок|ш\.|шоссе|бульвар|б-р|наб\.)\s*[А-ЯЁ][^,\n]{1,40},\s*(?:д\.\s*|дом\s*)?\d+(?:/\d+)?[а-яА-Я]?(?:[,\s]*(?:корп\.|к\.|стр\.)\s*\d+)?(?:[,\s]*(?:кв\.?|квартира|оф\.|офис)\s*\d+)?"
                      r"|\b[А-ЯЁ][а-яё-]+,\s*[А-ЯЁ][а-яё-]+\s+\d+[а-я]?(?:/\d+)?,\s*(?:кв\.?|квартира|оф\.|офис)\s*\d+", re.I)
 
-LEGAL_ENTITY = re.compile(r"(?<![\w])(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|НКО|ФГУП|ГУП|МУП|ТОО|LLC|Ltd\.?|Inc\.?|GmbH)\s*(?:«[^»\n]{1,80}»|\"[^\"\n]{1,80}\"|'[^'\n]{1,80}')")
+# Распознавание скана путает похожие буквы («OOO» латиницей, «3АО» с цифрой), а в реквизитах форма бывает полной и отделена от названия переносом строки.
+LEGAL_FORM = (r"(?:[OО]{3}|[OО][AА][OО]|[ЗзZ3][AА][OО]|П[AА][OО]|[AА][OО]|ИП|[HН][KК][OО]|ФГУП|ГУП|МУП|[TТ][OО]{2}|LLC|Ltd\.?|Inc\.?|GmbH"
+              r"|(?i:(?:обществ|товариществ)\w*\s+с\s+ограниченн\w+\s+ответственн\w+|(?:(?:публичн|непубличн|закрыт|открыт)\w+\s+)?акционерн\w+\s+обществ\w*))")
+_QUOTED = r"(?:«[^»\n]{1,80}»|\"[^\"\n]{1,80}\"|'[^'\n]{1,80}'|[“„][^”“\n]{1,80}[”“])"
+LEGAL_ENTITY = re.compile(rf"(?<!\w)(?:{LEGAL_FORM}|(?<!\d[ \u00a0])[OО0]{{3}})\)?\s*{_QUOTED}")
+QUOTED = re.compile(_QUOTED)
+_LOOKALIKE = str.maketrans("авекмнорстухиз0", "abekmhopctyxu3o")
+
+
+def lookalike_fold(s: str) -> str:
+    """Одно написание для букв, которые распознавание путает: «Кухта-В» и «Kyxta-B» — одно название."""
+    return " ".join(re.findall(r"[^\W_]+(?:-[^\W_]+)*", s.lower().replace("ё", "е").translate(_LOOKALIKE)))
 
 PUBLIC_TLDS_OK = {"ru", "com", "org", "net", "рф", "su", "io", "dev", "app", "info", "biz", "gov", "edu", "ai", "me", "tv", "co", "uk", "de", "by", "kz", "ua", "eu", "us", "cloud", "online", "pro", "tech", "site"}
 _FILE_EXT = {"txt", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv", "json", "xml", "yml", "yaml", "md", "py", "js", "ts", "tsx", "png", "jpg", "jpeg", "gif", "zip",
@@ -149,6 +162,19 @@ def _host_internal(host: str, internal_domains: Iterable[str]) -> bool:
     if labels[-1] in INTERNAL_SUFFIXES or labels[-1] in RESERVED_TLDS or (len(labels) > 2 and any(x in INTERNAL_SUFFIXES for x in labels[1:-1])):
         return True                                     # db.corp.example.org, portal.int.example.test
     return any(h == d or h.endswith("." + d) for d in internal_domains)
+
+
+def section_numbers(text: str) -> set[int]:
+    """Позиции четырёхуровневых номеров пунктов («4.2.3.N. Меры…», «п. 4.2.3.N»): по форме это IP-адрес, но адресом они не являются.
+    Номер в начале строки признаётся пунктом, только если в тексте есть пункт уровнем выше («4.2.3.»), а для номера с точкой или скобкой — хотя бы
+    соседний («4.2.1.»: вышестоящий мог не распознаться). Без такого подтверждения значение остаётся адресом и скрывается."""
+    lines = [(m.start("v"), m.group("v").split("."), m.group("mark")) for m in _SECTION_LINE.finditer(text)]
+    parents = {tuple(v) for _, v, _ in lines if len(v) == 3}
+    sections = {v[:2] for v in parents}
+    out = {s for s, v, mark in lines if len(v) > 3 and (tuple(v[:3]) in parents or mark and tuple(v[:2]) in sections)}
+    for m in _SECTION_REF.finditer(text):
+        out.update(m.start("v") + n.start() for n in re.finditer(r"\d+(?:\.\d+){3}", m.group("v")))
+    return out
 
 
 def _v(m: re.Match, name: str = "v") -> tuple[int, int]:
@@ -206,7 +232,10 @@ def find_structured(text: str, *, internal_domains: Iterable[str] = (), public_d
             add(m.start(), m.start() + len(u), "url", "internal_url")
     for m in matches("host", UNC):
         add(m.start(), m.end(), "host", "unc_path")
+    sections = section_numbers(text) if categories is None or "ip" in categories else ()
     for m in matches("ip", IPV4):
+        if m.start() in sections and "/" not in m.group(0):
+            continue
         raw = m.group(0).split("/")[0]
         if _VERSION_BEFORE.search(text[max(0, m.start() - 30):m.start()]):
             continue                                     # РелизКонфигурации = "8.3.24.1559", version 1.2.3.4 — номер версии, а не адрес

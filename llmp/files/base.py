@@ -3,21 +3,27 @@
 
 from __future__ import annotations
 
+import fcntl
 import math
 import os
 import re
 import selectors
 import subprocess
+import tempfile
 import time
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 if TYPE_CHECKING:
     from .settings import FileProcessingSettings
 
 _PHP_WS = " \t\n\r\0\x0b"
+# кому сообщать, сколько страниц распознано: (готово, всего); ставит фоновый запрос страницы (llmp/web/jobs.py)
+ocr_progress: ContextVar[Callable[[int, int], None] | None] = ContextVar("ocr_progress", default=None)
 
 
 def php_trim(value: str) -> str:
@@ -168,6 +174,8 @@ class ProcessRunner:
                                     env={"LC_ALL": "C.UTF-8", "OMP_THREAD_LIMIT": "1"}, close_fds=True, cwd=cwd)
         except OSError:
             raise FileProcessingException("extraction_failed", "Не удалось запустить " + name) from None
+        with suppress(OSError):
+            os.setpriority(os.PRIO_PROCESS, proc.pid, 10)      # разбор файлов уступает процессор самому сайту
         stdout, stderr = bytearray(), bytearray()
         deadline = time.monotonic() + timeout_seconds
         sel = selectors.DefaultSelector()
@@ -208,6 +216,31 @@ class ProcessRunner:
         return path != "" and os.path.isfile(path) and os.access(path, os.X_OK)
 
 
+def ocr_places() -> int:
+    """Сколько страниц распознавать сразу: ядра без одного (сайт отвечает и под нагрузкой), но не больше двух третей памяти контейнера."""
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    with suppress(OSError, ValueError):          # «max» — предела нет
+        memory = min(memory, int(open("/sys/fs/cgroup/memory.max").read()))
+    return max(1, min(max(2, len(os.sched_getaffinity(0)) - 1), memory * 2 // 3 // (110 * 1024 * 1024)))   # tesseract — до 105 МБ на страницу A4
+
+
+@contextmanager
+def _ocr_place(places: int):
+    """Предел общий для всех процессов приложения и всех пользователей (flock), а не свой у каждого документа."""
+    folder = f"{tempfile.gettempdir()}/llmp-ocr-{os.getuid()}"
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    while True:
+        for number in range(places):
+            with open(f"{folder}/{number}", "wb") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                yield
+                return
+        time.sleep(0.05)
+
+
 class OcrEngine:
     """Локальный OCR через tesseract. Изображение не покидает сервер."""
 
@@ -224,9 +257,24 @@ class OcrEngine:
 
     @staticmethod
     def parallel(function, items: list) -> list:
-        """Страницы независимы, tesseract однопоточный: несколько сразу, но не больше половины ядер — сервер общий."""
-        with ThreadPoolExecutor(min(4, max(1, (os.cpu_count() or 2) // 2))) as pool:
-            return list(pool.map(function, items))
+        """Страницы независимы, tesseract однопоточный: столько сразу, сколько позволяет сервер."""
+        places, report = ocr_places(), ocr_progress.get()
+
+        def one(item):
+            with _ocr_place(places):
+                return function(item)
+
+        with ThreadPoolExecutor(places) as pool:
+            futures = [pool.submit(one, item) for item in items]
+            try:
+                for done, future in enumerate(as_completed(futures), 1):
+                    future.result()
+                    if report:
+                        report(done, len(items))
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)      # одна страница не прочитана — остальные не ждём
+                raise
+            return [f.result() for f in futures]
 
     def recognize_many(self, image_paths: list[str]) -> tuple[list[str], int]:
         """(непустые тексты по порядку, сколько изображений распознать не удалось)."""
@@ -239,12 +287,14 @@ class OcrEngine:
         texts = self.parallel(one, image_paths)
         return [t for t in texts if t], texts.count(None)
 
-    def recognize(self, image_path: str) -> str:
+    def recognize(self, image_path: str, page: int | None = None) -> str:
+        """page — одна страница многостраничного TIFF (с нуля)."""
         if not self.is_available():
             raise FileProcessingException("ocr_required_unavailable", "OCR отключён или tesseract не найден.")
         result = ProcessRunner.run(
             [self.settings.get("tesseract_path"), image_path, "stdout", "-l", self.settings.get("ocr_languages"),
-             "--psm", "1"],   # с определением ориентации: сканы и фото бывают повёрнуты
+             "--psm", "1",   # с определением ориентации: сканы и фото бывают повёрнуты
+             *(["-c", f"tessedit_page_number={page}"] if page is not None else [])],
             max(5, php_int(self.settings.get("tool_timeout"))),
         )
         if result["exit"] != 0:

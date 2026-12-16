@@ -22,7 +22,7 @@
   var ready = app.getAttribute('data-ready') === '1';
   var maxUploadBytes = (parseInt(app.getAttribute('data-max-upload-mb'), 10) || 10) * 1024 * 1024;
   var extensions = (app.getAttribute('data-extensions') || '').split(',').filter(Boolean);
-  var MAX_FILES = 5; // держать синхронно с ChatService::MAX_UPLOADS на сервере
+  var MAX_FILES = 10; // держать синхронно с ChatService::MAX_UPLOADS на сервере
 
   function $(id) { return document.getElementById(id); }
 
@@ -55,20 +55,25 @@
 
   /* ---------- сеть ---------- */
 
-  function request(method, action, body, query) {
+  function request(method, action, body, query, job) {
     var options = { method: method, credentials: 'same-origin', headers: { 'Accept': 'application/json' } };
     if (method === 'POST') {
       options.headers['X-CSRF-Token'] = csrf;
       options.body = body;
+      if (job) options.headers['X-Job'] = job;
     }
-    return fetch(API + '?action=' + encodeURIComponent(action) + (query || ''), options).then(function (response) {
+    return fetch(API + '?action=' + encodeURIComponent(action) + (query || ''), options).catch(function () {
+      var error = new Error('Нет связи с сервером. Проверьте сеть и повторите.');
+      error.code = 'network';
+      throw error;
+    }).then(function (response) {
       if (response.status === 401) {
         window.location.href = 'index.php';
         throw new Error('Сеанс завершён.');
       }
       return response.json().catch(function () { return {}; }).then(function (data) {
         if (!response.ok) {
-          var error = new Error(data.error || 'Ошибка сервера (' + response.status + ').');
+          var error = new Error(data.error || (response.status === 413 ? 'Файл больше, чем пропускает прокси-сервер перед сайтом.' : 'Ошибка сервера (' + response.status + ').'));
           error.code = data.code || 'http_' + response.status;
           if (error.code === 'csrf') {
             showStaleSessionNotice();
@@ -78,6 +83,34 @@
         return data;
       });
     });
+  }
+
+  /*
+   * Долгий запрос (файл, ответ модели): сервер отвечает за несколько секунд — итогом или «ещё работаю», дальше страница спрашивает
+   * короткими запросами. Обрыв связи и ошибка прокси (502, 504) переживаются: номер работы известен странице заранее.
+   */
+  var RETRY_MS = 2000;
+  var GIVE_UP_MS = 90000;
+
+  function longRequest(action, body, onProgress) {
+    var job = Array.prototype.map.call(crypto.getRandomValues(new Uint8Array(16)), function (b) { return (b + 256).toString(16).slice(1); }).join('');
+    var failedSince = 0;
+    function next(data) {
+      failedSince = 0;
+      if (data.job !== job) return data;
+      if (onProgress && data.progress && data.progress.length === 2) onProgress(data.progress[0], data.progress[1]);
+      return ask();
+    }
+    function ask() {
+      return request('GET', 'job', null, '&id=' + job).then(next, retry);
+    }
+    function retry(error) {
+      if (error.code !== 'network' && !/^http_5/.test(error.code || '')) throw error;
+      failedSince = failedSince || Date.now();
+      if (Date.now() - failedSince > GIVE_UP_MS) throw error;
+      return new Promise(function (resolve) { setTimeout(resolve, RETRY_MS); }).then(ask);
+    }
+    return request('POST', action, body, '', job).then(next, retry);
   }
 
   function form(fields) {
@@ -1455,7 +1488,7 @@
     var button = $('sourceAdd');
     button.disabled = true;
     button.textContent = 'Обработка и обезличивание…';
-    request('POST', 'project_source_add', body).then(function (data) {
+    longRequest('project_source_add', body, function (pages, all) { button.textContent = 'Распознано страниц: ' + pages + ' из ' + all; }).then(function (data) {
       if (state.projectData) state.projectData.sources.push(data.source);
       els.sourceTitle.value = '';
       els.sourceText.value = '';
@@ -1646,26 +1679,65 @@
     els.attachmentList.textContent = '';
     els.attachmentList.hidden = state.files.length === 0;
     state.files.forEach(function (file, index) {
-      var row = el('div', 'gpt-attachment');
+      var row = el('div', 'gpt-attachment' + (file.error ? ' is-error' : ''));
       var name = el('span', 'gpt-attachment-name', file.name + ' · ' + formatSize(file.size));
+      file.note = el('span', 'gpt-attachment-note', attachmentNote(file));
+      file.note.setAttribute('role', 'status');
       var remove = el('button', 'gpt-attachment-remove', '×');
       remove.type = 'button';
       remove.setAttribute('aria-label', 'Убрать файл ' + file.name);
       remove.addEventListener('click', function () { removeFile(index); });
       row.appendChild(name);
+      row.appendChild(file.note);
       row.appendChild(remove);
       els.attachmentList.appendChild(row);
     });
   }
 
+  function attachmentNote(file) {
+    if (file.error) return file.error;
+    if (file.token) return 'готов';
+    return file.pages ? 'распознано ' + file.pages[0] + ' из ' + file.pages[1] : 'читается…';
+  }
+
+  /*
+   * Файл читается на сервере сразу, а не при отправке: пока пользователь пишет вопрос, текст уже готов.
+   * Одновременно — три файла: браузер держит не больше шести соединений, остальные нужны самой странице.
+   */
+  var lanes = [Promise.resolve(), Promise.resolve(), Promise.resolve()];
+  function readFile(source) {
+    var file = { name: source.name, size: source.size, token: '', chars: 0, error: '', pages: null, note: null, removed: false };
+    var body = form({});
+    body.append('file', source, source.name);
+    lanes.push(file.ready = lanes.shift().then(function () {
+      if (file.removed) throw new Error('');
+      return longRequest('attach', body, function (done, total) {
+        file.pages = [done, total];
+        if (file.note) file.note.textContent = attachmentNote(file);
+      });
+    }).then(function (data) {
+      file.token = data.token;
+      file.chars = data.chars;
+      if (file.removed) dropFile(file);
+    }, function (error) {
+      file.error = error.message.replace(/ — запрос не отправлен\.$/, '.');      // его ещё и не отправляли
+    }).then(function () { if (!file.removed) renderAttachments(); }));
+    return file;
+  }
+
+  function dropFile(file) {
+    file.removed = true;
+    if (file.token) request('POST', 'attach_drop', form({ token: file.token })).catch(function () {});   // не вышло — сервер удалит по сроку
+  }
+
   function removeFile(index) {
-    state.files.splice(index, 1);
+    dropFile(state.files.splice(index, 1)[0]);
     els.file.value = '';
     renderAttachments();
   }
 
-  function clearFiles() {
-    state.files = [];
+  function clearFiles(sent) {
+    state.files = state.files.filter(function (f) { return sent.indexOf(f) === -1; });   // приложенное, пока шёл ответ, остаётся
     els.file.value = '';
     renderAttachments();
   }
@@ -1700,7 +1772,7 @@
       accepted = accepted.slice(0, Math.max(0, MAX_FILES - state.files.length));
     }
 
-    state.files = state.files.concat(accepted);
+    state.files = state.files.concat(accepted.map(readFile));
     renderAttachments();
 
     if (rejected.length) toast(rejected.join('; '));
@@ -1725,12 +1797,12 @@
    * Этапы отправки в строке под сообщением (место под неё уже есть — без сдвига вёрстки). Сервер отвечает одним JSON,
    * поэтому этап оценивается по времени; быстрый путь (< 300 мс) ничего не показывает и не мигает.
    */
-  function pendingStages(node, chars, files, skipAnon) {
+  function pendingStages(node, chars, skipAnon) {
     var note = node.querySelector('.gpt-msg-note');
     if (!note) return function () {};
     note.setAttribute('role', 'status');
-    // ≈ 13 000 знаков/с у сервиса обезличивания (docs/ANONYMIZATION.md, «Скорость»); объём вложения заранее неизвестен — с запасом.
-    var sent = Math.max(900, 300 + chars / 13 + files * 1500);
+    // ≈ 13 000 знаков/с у сервиса обезличивания (docs/ANONYMIZATION.md, «Скорость»)
+    var sent = Math.max(900, 300 + chars / 13);
     var stages = [[300, skipAnon ? 'Проверка на пароли и ключи…' : 'Обезличивание…'], [sent, 'Отправлено в нейросеть…'], [sent + 1500, 'Модель отвечает…']];
     var started = Date.now();
     var seconds = null;
@@ -1783,13 +1855,13 @@
     var view = viewNo;
 
     var skipAnonymization = !!(els.skipAnonToggle && els.skipAnonToggle.checked);
-    var body = form({
+    var files = state.files.slice();
+    var fields = {
       text: text, provider_id: providerId, model_id: modelId || null,
       conversation_id: state.currentId || null,
       project_id: !state.currentId && state.currentProjectId ? state.currentProjectId : null,
       skip_anonymization: skipAnonymization ? '1' : null
-    });
-    state.files.forEach(function (file) { body.append('files[]', file, file.name); });
+    };
 
     // До ответа сервера исходный текст виден только локально, в этом окне.
     var pending = addMessage({
@@ -1798,13 +1870,21 @@
       attachment_size: state.files.length ? state.files.reduce(function (sum, f) { return sum + f.size; }, 0) : null
     }, { pending: true, skipAnonymization: skipAnonymization });
     setSending(true);
-    var stopStages = pendingStages(pending, text.length, state.files.length, skipAnonymization);
+    var stopStages = function () {};
+    var note = pending.querySelector('.gpt-msg-note');
+    if (note && files.some(function (f) { return !f.token && !f.error; })) note.textContent = files.length > 1 ? 'Файлы ещё читаются…' : 'Файл ещё читается…';
 
-    request('POST', 'send', body).then(function (data) {
+    Promise.all(files.map(function (f) { return f.ready; })).then(function () {
+      var bad = files.filter(function (f) { return f.error; })[0];
+      if (bad) throw new Error('«' + bad.name + '»: ' + bad.error + ' Уберите этот файл или приложите другой.');
+      fields.attachments = files.map(function (f) { return f.token; });
+      stopStages = pendingStages(pending, files.reduce(function (sum, f) { return sum + f.chars; }, text.length), skipAnonymization);
+      return longRequest('send', form(fields));
+    }).then(function (data) {
       pending.remove();
       els.input.value = '';
       autosize();
-      clearFiles();
+      clearFiles(files);
       if (els.skipAnonToggle) els.skipAnonToggle.checked = false;
       renderUsage(data.usage);
       renderStorage(data.storage);
@@ -1920,7 +2000,7 @@
       addButton.textContent = 'Обработка и обезличивание… (' + (done + failed.length + 1) + '/' + total + ')';
       var body = form({ project_id: state.currentProjectId, title: '', text: '' });
       body.append('file', file, file.name);
-      request('POST', 'project_source_add', body).then(function (data) {
+      longRequest('project_source_add', body, function (pages, all) { addButton.textContent = 'Распознано страниц: ' + pages + ' из ' + all; }).then(function (data) {
         state.projectData.sources.push(data.source);
         done++;
         renderSources();

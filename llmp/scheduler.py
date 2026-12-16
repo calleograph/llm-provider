@@ -1,4 +1,4 @@
-"""Фоновые задачи (`python -m llmp.scheduler`, перенос bin/scheduler.php): раз в минуту — очередь писем; раз в час —
+"""Фоновые задачи (`python -m llmp.scheduler`, перенос bin/scheduler.php): раз в минуту — очередь писем и просроченные тексты вложений; раз в час —
 ротация журналов, удаление истёкших веб-сессий и
 телеметрии старше срока хранения, размер окна моделей, которым его никто не задал. Пульс — файл scheduler.heartbeat в каталоге данных (healthcheck
 контейнера). Останавливается по SIGTERM/SIGINT между задачами."""
@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 
-from . import db, paths
+from . import db, paths, stash
 from .chat.settings import ChatSettings, php_int
 from .chat.telemetry import Telemetry
 from .logs import LogRotation
@@ -40,6 +40,7 @@ def run_once(last_hourly: float, now: float | None = None) -> float:
         try:
             _task("mail", lambda: MailQueue(conn).process(MailSettings(AppSettings(conn))))
             _task("dlp rescan", lambda: Telemetry(conn).rescan_step())
+            _task("stash", stash.cleanup)
             if now - last_hourly >= HOURLY_S:
                 last_hourly = now
                 _task("log rotation", lambda: LogRotation(conn).rotate_if_needed())

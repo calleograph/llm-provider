@@ -251,8 +251,8 @@ class ProviderValidator:
             "max_price_per_mtoken": s("max_price_per_mtoken"),
             "allow_fallbacks": not php_empty(post.get("allow_fallbacks")),
             "connect_timeout": i("connect_timeout", 10),
-            "response_timeout": i("response_timeout", 120),
-            "max_tokens": i("max_tokens", 2048),
+            "response_timeout": i("response_timeout", 180),
+            "max_tokens": i("max_tokens", 8192),
             "use_corporate_ca": not php_empty(post.get("use_corporate_ca")),
             "is_enabled": not php_empty(post.get("is_enabled")),
         }

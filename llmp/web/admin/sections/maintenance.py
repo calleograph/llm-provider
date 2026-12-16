@@ -31,7 +31,8 @@ def exchange_dir() -> Path:
 
 def _read_json(f: Path):
     try:
-        data = json.loads(f.read_text(encoding="utf-8"))
+        # помощник до 2.4.1 обрезал сообщение посреди буквы и пропускал управляющие символы — такой файл тоже читается
+        data = json.loads(f.read_text(encoding="utf-8", errors="replace"), strict=False)
     except (OSError, ValueError):
         return None
     return data or None

@@ -3,14 +3,15 @@
   права (AccessPolicy) → [файл: локальное извлечение/OCR] →
   AnonymizationGateway (встроенный сервис, fail closed) → LLM Gateway → сохранение ТОЛЬКО обезличенных реплик → ответ пользователю.
 
-Исходный текст пользователя и текст файла существуют лишь в памяти запроса и нигде не сохраняются и не журналируются.
+Исходный текст пользователя существует лишь в памяти запроса; текст приложенного файла до отправки ждёт зашифрованным (llmp/stash.py).
+Ни тот, ни другой не журналируются.
 При ошибке любого шага до LLM запрос наружу не отправляется.
 
 Исключение — явный флаг skip_anonymization в send(): пользователь с правом allow_unanonymized подтверждает, что в
 сообщении нет конфиденциальных данных. Текст и файлы не проходят обезличивание (только маскирование секретов, файл —
 только локальное извлечение), уходят только в выбранную модель и хранятся открыто; событие LLM_SEND_UNANONYMIZED.
 
-Вложение — словарь {tmp_name, name, size, error} (как $_FILES PHP; error 0 — без ошибки)."""
+Вложение — словарь {tmp_name, name, size, error} (как $_FILES PHP; error 0 — без ошибки) или {token} — файл, уже прочитанный attach()."""
 
 from __future__ import annotations
 
@@ -32,6 +33,7 @@ from ..llm.errors import LlmException
 from ..llm.gateway import LlmGateway
 from ..llm.models import ModelRepository
 from ..logs import LlmEventLog
+from .. import stash
 from ..prompt import STYLES
 from .conversations import ConversationRepository
 from .core import ChatException, ChatUser
@@ -54,7 +56,7 @@ class _File:
 
 
 class ChatService:
-    MAX_UPLOADS = 5   # разом не больше 5 файлов — защита от чрезмерно долгой обработки одного запроса
+    MAX_UPLOADS = 10  # файлов в одном сообщении
 
     def __init__(self, access_policy: AccessPolicy, conversations: ConversationRepository, anonymizer: AnonymizationGateway,
                  llm_gateway: LlmGateway, file_processor: FileProcessor, settings: ChatSettings, events: LlmEventLog,
@@ -247,6 +249,9 @@ class ChatService:
             }
 
         saved = self.conversations.transactional(save)
+        for u in uploads:
+            if "token" in u:        # до этого места текст нужен: после сбоя модели сообщение отправляют ещё раз, не читая файл заново
+                stash.drop("file", owner, u["token"])
         if saved["created"]:
             self.telemetry.attach_conversation(outbound_id, saved["conversation"]["id"])
             self.events.user(ip, log, _E.OP_CHAT, "CONVERSATION_CREATE_SUCCESS", {"conversation_id": saved["conversation"]["id"], "provider": provider_name})
@@ -292,9 +297,21 @@ class ChatService:
         file.content, file.raw = self._anonymize(user, ip, file.raw, "file"), None
         return file
 
+    def attach(self, user: ChatUser, ip: str, upload: dict) -> dict:
+        """Читает файл до отправки сообщения. Текст ждёт её зашифрованным; send() получает его по номеру."""
+        self.usage.assert_can_send(user.owner_key(), user.group_ids)
+        file = self._extract_upload(user, ip, upload, "extracted")
+        token = stash.put("file", user.owner_key(), {"extension": file.extension, "size": file.size, "text": file.raw})
+        return {"token": token, "chars": len(file.raw)}
+
     def _extract_upload(self, user: ChatUser, ip: str, upload: dict, result_label: str, named: bool = False) -> _File:
         """Локальное извлечение текста вложения без внешних сервисов; исходный текст — только в памяти запроса.
         named — назвать файл в ошибке (вложений несколько); имя видит только отправитель, в журналы оно не идёт."""
+        if "token" in upload:
+            ready = stash.get("file", user.owner_key(), upload["token"])
+            if ready is None:
+                raise ChatException("attachment_expired", "Вложение больше не хранится на сервере — уберите его и приложите снова.", 422)
+            return _File(ready["extension"], ready["size"], raw=ready["text"])
         extension, fields = self._upload_meta(upload)
         try:
             self._check_upload_error(upload)
@@ -536,6 +553,7 @@ class ChatService:
             "style": style if style in allowed_styles else self.settings.get("style_default"),
             "model": str(model.get("system_hint") or "").strip(PHP_WS),
             "project": self.project_layer(project) if project is not None else "",
+            "in_project": project is not None,
             "dialog": prefs["dialog"] or "",
             "personal": prefs["personal"] or "",
         }

@@ -828,6 +828,10 @@ h4.gpt-heading, h5.gpt-heading, h6.gpt-heading { font-size: var(--fs-16); }
 .gpt-attachment-list { display: flex; flex-wrap: wrap; gap: var(--s2); margin: 0 0 var(--s2); }
 .gpt-attachment { display: flex; align-items: center; gap: var(--s2); max-width: 100%; min-height: 32px; padding: 0 var(--s1) 0 var(--s3); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--bg); font-size: var(--fs-12); animation: rise var(--t2) var(--ease); }
 .gpt-attachment-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gpt-attachment-note { flex: none; max-width: 60%; color: var(--muted); }
+.gpt-attachment.is-error { border-color: var(--danger); flex-wrap: wrap; row-gap: 0; padding-bottom: var(--s2); }
+.gpt-attachment.is-error .gpt-attachment-name { flex: 1 1 0; }
+.gpt-attachment.is-error .gpt-attachment-note { order: 1; flex: 1 0 100%; max-width: 100%; padding-right: var(--s2); color: var(--danger-text); }
 .gpt-attachment-remove { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border: 0; border-radius: var(--r-xs); background: transparent; color: var(--muted); font-size: var(--fs-16); line-height: 1; cursor: pointer; }
 .gpt-attachment-remove:hover { background: var(--soft); color: var(--text); }
 

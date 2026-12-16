@@ -29,8 +29,8 @@ from .privacy.verify import OMITTED, independent_findings
 
 VERSION = os.environ.get("APP_VERSION", "0.0.0")
 TOKEN = os.environ.get("INTERNAL_API_TOKEN", "")
-TIMEOUT_S = float(os.environ.get("ANON_TIMEOUT_S", "120"))
-MAX_CHARS = int(os.environ.get("ANON_MAX_CHARS", "2000000"))
+TIMEOUT_S = float(os.environ.get("ANON_TIMEOUT_S", "300"))
+MAX_CHARS = int(os.environ.get("ANON_MAX_CHARS", "3000000"))
 MAX_FILE_MB = int(os.environ.get("ANON_MAX_FILE_MB", "50"))
 _slots = asyncio.Semaphore(int(os.environ.get("ANON_CONCURRENCY", "4")))
 log = logging.getLogger("anonymizer")

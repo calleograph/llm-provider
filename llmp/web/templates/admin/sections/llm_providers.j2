@@ -89,12 +89,12 @@
     </div>
     <div class="field">
       <label class="field-label" for="response_timeout-{{ sfx }}">Таймаут ответа (сек.)</label>
-      <input class="text-input{{ cls('response_timeout') }}" type="number" min="5" max="900" id="response_timeout-{{ sfx }}" name="response_timeout" value="{{ val(row, 'response_timeout', '120') }}">
+      <input class="text-input{{ cls('response_timeout') }}" type="number" min="5" max="900" id="response_timeout-{{ sfx }}" name="response_timeout" value="{{ val(row, 'response_timeout', '180') }}">
       {{ err('response_timeout') }}
     </div>
     <div class="field">
       <label class="field-label" for="max_tokens-{{ sfx }}">Максимум токенов ответа</label>
-      <input class="text-input{{ cls('max_tokens') }}" type="number" min="1" max="200000" id="max_tokens-{{ sfx }}" name="max_tokens" value="{{ val(row, 'max_tokens', '2048') }}">
+      <input class="text-input{{ cls('max_tokens') }}" type="number" min="1" max="200000" id="max_tokens-{{ sfx }}" name="max_tokens" value="{{ val(row, 'max_tokens', '8192') }}">
       {{ err('max_tokens') }}
     </div>
   </div>
@@ -201,7 +201,7 @@
     <div class="field">
       <label class="field-label" for="system_prompt">Системная инструкция для всех нейросетей (не содержит пользовательских данных){{ setting_code('CHAT_SYSTEM_PROMPT') }}</label>
       <textarea class="text-input" id="system_prompt" name="system_prompt" rows="3" maxlength="8000">{{ chat.get('system_prompt') }}</textarea>
-      <p class="muted llm-note">Слой 3 из 6: базовые правила, правила достоверности и безопасности встроены и важнее; инструкции модели, проекта и диалога идут после.</p>
+      <p class="muted llm-note">Слой 3 из 6: базовые правила, правила достоверности и безопасности встроены и важнее; полнота и оформление ответов и работа с материалами проектов тоже заданы по умолчанию — здесь пишите только особенности организации; инструкции модели, проекта и диалога идут после.</p>
     </div>
   </div>
   <div class="form-row">

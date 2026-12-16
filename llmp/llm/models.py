@@ -77,8 +77,9 @@ class ModelRepository:
             "SELECT * FROM llm_models WHERE window_state IS NULL AND context_window = ?", (DEFAULT_WINDOW,)).fetchall()]
 
     def save_window(self, model: dict, window: int) -> None:
-        self.conn.execute("UPDATE llm_models SET context_window = ?, window_state = 'auto' WHERE id = ? AND model = ? AND window_state IS NULL",
-                          (window, model["id"], model["model"]))
+        self.conn.execute("UPDATE llm_models SET context_window = ?, window_state = 'auto', max_output_tokens = MIN(max_output_tokens, ?) "
+                          "WHERE id = ? AND model = ? AND window_state IS NULL",   # маленькое окно не должно целиком уйти под ответ
+                          (window, window // 2, model["id"], model["model"]))
 
     def create(self, data: dict) -> int:
         now = db.now_iso()

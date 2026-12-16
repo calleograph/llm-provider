@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from . import names as nm
-from .patterns import find_structured
+from .patterns import LEGAL_FORM, QUOTED, find_structured, lookalike_fold
 from . import faceless
 from .secrets import Found, field_secrets, find_secrets, shadow
 from .verify import OMISSION_WARNING, clean_residuals
@@ -59,7 +59,7 @@ PROFILES: dict[str, dict] = {
 }
 PRIORITY = {"secret": 100, "url": 90, "email": 88, "bank": 86, "id_number": 85, "health": 83, "login": 84, "ip": 82, "host": 80, "phone": 78, "address": 76,
             "doc_number": 74, "money": 72, "marker": 71, "custom": 70, "project": 69, "organization": 60, "person": 55, "location": 40}
-_LEGAL = re.compile(r"(?i)\b(?:ООО|ОАО|ЗАО|ПАО|АО|ИП|НКО|ФГУП|ГУП|МУП|ГК|ТОО|LLC|Ltd|Inc|GmbH)\b")
+_LEGAL = re.compile(rf"(?i)(?<!\w)(?:{LEGAL_FORM}|ГК)(?!\w)")
 
 
 _LAW_CODE = re.compile(r"^(?:ГК|ГПК|УК|УПК|НК|ТК|КоАП|АПК|ЖК|СК|БК|ЗК|КАС)(?:\s+РФ)?$")
@@ -245,6 +245,7 @@ class Anonymizer:
         self.policy = policy
         self.roster = nm.Roster()
         self._numbers: dict[tuple[str, str], int] = {}
+        self._org_keys: dict[str, str] = {}                  # свёрнутое название → ключ организации
         self._counts: Counter = Counter()
         self._aliases: dict[int, str] = {}
         self._cyr: dict[tuple[int, int], str] = {}          # имя латиницей/прописными → кириллическая запись для разбора
@@ -507,6 +508,10 @@ class Anonymizer:
             local = text[f.start:f.end].split("@")[0].strip() if f.category == "email" else ""
             if len(local) >= 5 and re.fullmatch(r"[A-Za-z0-9._-]+", local) and re.search(r"[._\d]", local):
                 values.setdefault(local, "login")
+        names = {lookalike_fold(q.group(0)) for f, _ in taken if f.rule == "legal_entity" for q in QUOTED.finditer(text, f.start, f.end)} - {""}
+        for m in QUOTED.finditer(text) if names else ():          # то же название в кавычках без «ООО» или с буквами, перепутанными распознаванием
+            if lookalike_fold(m.group(0)) in names and not self._is_exception(text, m.start(), m.end()) and claim(m.start(), m.end()):
+                out.append((Found(m.start(), m.end(), "organization", "known_organization"), "ORG"))
         if ":" in text or "/" in text:
             for v, cat in values.items():
                 if cat == "login":               # значение после известного логина в паре через двоеточие или косую черту
@@ -537,6 +542,12 @@ class Anonymizer:
         base = LABEL.get(cat, "скрыто")
         if act == "pseudonym" and cat != "secret":
             key = " ".join(w for _, _, w in _lemmas(value, True)) if cat in ("organization", "location") else re.sub(r"\s+", " ", value.strip().lower())
+            if cat == "organization":                        # «ООО «Кухта-В»», «OOO «Kyxta-B»» и «Кухта-В» без формы — один номер; АО с тем же названием — другая организация
+                form, quoted = _LEGAL.search(value), QUOTED.search(value)
+                name = lookalike_fold(" ".join(w for _, _, w in _lemmas(quoted.group(0) if quoted else _LEGAL.sub(" ", value), True))) or key
+                kind = "".join(w[0] for w in lookalike_fold(form.group(0)).split() if len(w) > 1) if form and " " in form.group(0) else lookalike_fold(form.group(0)) if form else ""
+                key = self._org_keys.setdefault(name, f"{kind} {name}") if not kind else f"{kind} {name}"
+                self._org_keys.setdefault(name, key)
             n = self._number(cat, key)                       # «в Нижнем Новгороде» и «Нижний Новгород» — одно место, один номер
             return f"{base} {n}" if cat in _BARE else f"[{base} {n}]"
         return base if cat in _BARE else f"[{base}]"
