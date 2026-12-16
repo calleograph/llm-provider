@@ -31,8 +31,17 @@ class LlmAdapter(Protocol):
     def parse_window(self, json, model: str) -> int | None: ...
 
 
-# Сколько не меньше вмещают модели, о которых провайдер не сообщает размер окна (OpenAI, часть шлюзов).
-_KNOWN_WINDOWS = ((re.compile(r"(^|/)claude-"), 200_000), (re.compile(r"(^|/)(gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|o[134])"), 128_000))
+# Сколько не меньше вмещают модели, о которых провайдер не сообщает размер окна (OpenAI, часть шлюзов). Первое совпадение. Модели, которые
+# запускают и у себя (qwen3-8b, deepseek-r1:8b), сюда не входят: там окно задаёт сервер, и лишнее он молча отрезает.
+_KNOWN_WINDOWS = tuple((re.compile(r"(^|/)(" + names + ")"), window) for names, window in (
+    (r"claude-", 200_000),
+    (r"gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-5|o[134]", 128_000),
+    (r"deepseek-(v[4-9]|flash|pro).*free", 200_000),
+    (r"deepseek-(v[4-9]|flash|pro)", 1_000_000),
+    (r"deepseek-(v3|chat|reasoner)|glm-(4\.[5-9]|[5-9])|kimi-k[2-9]", 128_000),
+    (r"gemini-[2-9][.\d]*-(pro|flash)(?!.*(image|tts|live))", 1_000_000),
+    (r"grok-[4-9]|qwen3\.\d+-(plus|max|flash)", 200_000),
+))
 
 
 def known_window(model: str) -> int | None:
@@ -161,12 +170,14 @@ class ChatCompletionsAdapter:
         return _models_request(provider, "/chat/completions", "/models", auth, ca_bundle_path)
 
     def parse_window(self, json, model: str) -> int | None:
-        """polza.ai и OpenRouter — context_length (у маршрута бывает меньше, чем у модели), vLLM — max_model_len; OpenAI не сообщает."""
+        """polza.ai и OpenRouter — context_length (у маршрута бывает меньше, чем у модели), vLLM — max_model_len, OpenCode — limit
+        (input — предел самого запроса, он бывает меньше окна); OpenAI не сообщает."""
         items = _dig(json, "data")
         for item in items if isinstance(items, list) else []:
             if _dig(item, "id") == model:
                 sizes = [_php_int(v) for v in (_dig(item, "context_length"), _dig(item, "top_provider", "context_length"),
-                                               _dig(item, "max_model_len"), _dig(item, "context_window")) if isinstance(v, (int, float, str))]
+                                               _dig(item, "max_model_len"), _dig(item, "context_window"),
+                                               _dig(item, "limit", "context"), _dig(item, "limit", "input")) if isinstance(v, (int, float, str))]
                 return min((s for s in sizes if s), default=None)
         return None
 

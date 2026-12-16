@@ -24,7 +24,9 @@ def php_is_numeric(v) -> bool:
     return isinstance(v, str) and bool(_NUMERIC.fullmatch(v))
 
 
-DEFAULT_WINDOW = 32000   # как в схеме; настоящее окно — LlmGateway.detect_windows()
+def answer_limit(model: dict) -> int:
+    """Токенов на ответ: не больше половины окна, иначе на вопрос и документ места не остаётся (200 000 на ответ при окне 32 000)."""
+    return min(int(model["max_output_tokens"]), int(model["context_window"]) // 2)
 
 
 class ModelRepository:
@@ -74,11 +76,12 @@ class ModelRepository:
     def unresolved_windows(self) -> list[dict]:
         """Модели, чьё окно никто не задавал: в базе осталось значение по умолчанию."""
         return [self._normalize(r) for r in self.conn.execute(
-            "SELECT * FROM llm_models WHERE window_state IS NULL AND context_window = ?", (DEFAULT_WINDOW,)).fetchall()]
+            "SELECT * FROM llm_models WHERE window_state IS NULL AND context_window = ?", (db.DEFAULT_WINDOW,)).fetchall()]
 
     def save_window(self, model: dict, window: int) -> None:
+        """Окно, о котором сообщил провайдер; заданное администратором не меняется."""
         self.conn.execute("UPDATE llm_models SET context_window = ?, window_state = 'auto', max_output_tokens = MIN(max_output_tokens, ?) "
-                          "WHERE id = ? AND model = ? AND window_state IS NULL",   # маленькое окно не должно целиком уйти под ответ
+                          "WHERE id = ? AND model = ? AND window_state IS NOT 'manual'",   # маленькое окно не должно целиком уйти под ответ
                           (window, window // 2, model["id"], model["model"]))
 
     def create(self, data: dict) -> int:
@@ -164,7 +167,7 @@ class ModelRepository:
         return {
             "model": str(data["model"]),
             "display_name": str(data["display_name"]).strip(" \t\n\r\0\x0b"),
-            "context_window": php_int(data["context_window"]) or DEFAULT_WINDOW,
+            "context_window": php_int(data["context_window"]) or db.DEFAULT_WINDOW,
             "max_output_tokens": php_int(data["max_output_tokens"]),
             "temperature": num(data.get("temperature")),
             "supports_streaming": 0 if php_empty(data.get("supports_streaming")) else 1,

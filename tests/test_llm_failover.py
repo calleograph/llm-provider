@@ -130,6 +130,22 @@ def test_context_overflow_goes_only_to_a_larger_model(b):
     assert result.provider_name == "Backup"
 
 
+def test_real_window_is_learned_from_the_refusal(b):
+    """Окно неизвестно, провайдер назвал его в отказе: запомнено, запрос повторён с коротким ответом; заданное вручную не меняется."""
+    mid = b.models.default_for(b.primary)
+    b.conn.execute("UPDATE llm_models SET context_window = 200000, window_state = NULL, max_output_tokens = 8192 WHERE id = ?", (mid,))
+    refusal = HttpResponse(400, '{"error":{"message":"This model\'s maximum context length is 8192 tokens. However, you requested 9000 tokens"}}')
+    b.script["primary.example.com"] = [refusal, ok("готово")]
+    assert b.send().provider_name == "Primary" and b.calls_to("primary") == 2
+    assert json.loads(b.transport.requests_to("primary.example.com")[1].body)["max_tokens"] == 4096
+    window = lambda: tuple(b.conn.execute("SELECT context_window, window_state FROM llm_models WHERE id = ?", (mid,)).fetchone())  # noqa: E731
+    assert window() == (8192, "auto")
+    b.conn.execute("UPDATE llm_models SET context_window = 64000, window_state = 'manual' WHERE id = ?", (mid,))
+    b.script["primary.example.com"] = [refusal]
+    b.send()
+    assert window() == (64000, "manual")
+
+
 def test_unsupported_parameter_is_retried_without_it(b):
     """Неподдерживаемый параметр — повтор без него на той же модели."""
     b.conn.execute("UPDATE llm_models SET temperature = 0.3 WHERE id = ?", (b.models.default_for(b.primary),))

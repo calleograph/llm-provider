@@ -259,6 +259,8 @@ STEPS: list[tuple[str, ...]] = [
 )"""),
     ("sql", """CREATE INDEX IF NOT EXISTS idx_llm_model_incidents_at ON llm_model_incidents(created_at)"""),
     ("column", 'llm_conversations', 'model_id INTEGER'),
+    ("column", 'llm_models', 'window_state TEXT'),   # context_window: auto — узнано у провайдера, manual — задал администратор, NULL — ещё не выяснено
+    ("seed", 'raised_window'),   # до default_models: новые модели сразу с нынешним значением
     ("seed", 'default_models'),
     ("sql", """CREATE TABLE IF NOT EXISTS llm_conversation_summaries (
     conversation_id INTEGER PRIMARY KEY REFERENCES llm_conversations(id) ON DELETE CASCADE,
@@ -273,7 +275,6 @@ STEPS: list[tuple[str, ...]] = [
     ("column", 'llm_projects', 'state_updated_at TEXT'),
     ("column", 'llm_projects', 'settings TEXT'),
     ("column", 'llm_models', 'system_hint TEXT'),
-    ("column", 'llm_models', 'window_state TEXT'),   # context_window: auto — узнано у провайдера, manual — задал администратор, NULL — ещё не выяснено
     ("seed", 'raised_output'),
     ("column", 'llm_conversations', 'instructions_z BLOB'),
     ("column", 'llm_conversations', 'style TEXT'),

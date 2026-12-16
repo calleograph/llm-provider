@@ -11,7 +11,11 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, replace
 
-_CONTEXT_RE = re.compile(r"context.{0,20}(length|window)|maximum context|too many tokens|prompt is too long|token limit|exceeds the (model|maximum)")
+_CONTEXT_RE = re.compile(r"context.{0,20}(length|window|size)|maximum context|too many tokens|prompt is too long|token limit|exceeds the (model|maximum)")
+# Размер окна из отказа: «maximum context length is 131072 tokens», «context size (8192 tokens)», «210000 tokens > 200000 maximum».
+# Число берётся только вплотную к этим словам: рядом бывают размер запроса и лимит токенов в минуту.
+_LIMIT_RE = re.compile(r"(?:context (?:length|window|size)|maximum number of tokens allowed)[\s:=(]*(?:is |of )?(?:only )?(\d[\d,]*)"
+                       r"|tokens > (\d[\d,]*) maximum|with (\d[\d,]*) maximum context", re.I)
 _UNSUPPORTED_RE = re.compile(r"unsupported|not supported|does not support|unrecognized|unknown (parameter|field|argument)|invalid.{0,10}(temperature|parameter)")
 
 
@@ -37,6 +41,11 @@ class LlmException(RuntimeError):
     def message(self) -> str:
         return str(self)
 
+    def context_limit(self) -> int | None:
+        """Окно модели, названное провайдером в отказе."""
+        found = _LIMIT_RE.search(str(self)) if self.error_code == "context_overflow" else None
+        return int(next(g for g in found.groups() if g).replace(",", "")) if found else None
+
     def user_message(self) -> str:
         c = self.error_code
         if c in ("access_denied", "not_found", "disabled"):
@@ -52,7 +61,7 @@ class LlmException(RuntimeError):
         if c == "empty_response":
             return "Нейросеть вернула пустой ответ. Повторите запрос или выберите другую модель."
         if c == "context_overflow":
-            return "Диалог и материалы не помещаются в контекст модели. Начните новый чат или уберите часть источников."
+            return "Диалог и материалы не помещаются в контекст модели. Повторите отправку; если не поможет, начните новый чат или уберите часть источников."
         if c == "all_failed":
             return "Все доступные вам нейросети сейчас не отвечают. Сообщение не потеряно — повторите попытку позже."
         if c == "transport_timeout":

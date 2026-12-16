@@ -79,7 +79,7 @@ def handle(page: AdminPage) -> str:
                     if not data["context_window"]:
                         m.gateway.detect_windows()
                         if any(x["id"] == posted_id for x in models.unresolved_windows()):
-                            page.flash_success += " Узнать контекстное окно у провайдера не удалось: пока взято 32 000 токенов, укажите его вручную."
+                            page.flash_success += " Провайдер не сообщил контекстное окно: взято 200 000 токенов. Если у модели оно меньше, укажите его вручную."
                     edit_id = 0
         elif page.action == "delete_model":
             ok = models.delete(posted_id)

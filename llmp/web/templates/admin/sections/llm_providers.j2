@@ -96,6 +96,7 @@
       <label class="field-label" for="max_tokens-{{ sfx }}">Максимум токенов ответа</label>
       <input class="text-input{{ cls('max_tokens') }}" type="number" min="1" max="200000" id="max_tokens-{{ sfx }}" name="max_tokens" value="{{ val(row, 'max_tokens', '8192') }}">
       {{ err('max_tokens') }}
+      <p class="muted">Только длина ответа. Окно модели, то есть сколько она принимает, — в «Модели и резервирование».</p>
     </div>
   </div>
   <div class="form-row">

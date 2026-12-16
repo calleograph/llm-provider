@@ -31,7 +31,7 @@ from ..files.processor import FileProcessor
 from ..llm.access import AccessPolicy
 from ..llm.errors import LlmException
 from ..llm.gateway import LlmGateway
-from ..llm.models import ModelRepository
+from ..llm.models import ModelRepository, answer_limit
 from ..logs import LlmEventLog
 from .. import stash
 from ..prompt import STYLES
@@ -559,7 +559,7 @@ class ChatService:
         }
         try:
             return context_builder.build(
-                int(model["context_window"]), int(model["max_output_tokens"]), layers, project["sources"] if ps.get("use_sources") else [],
+                int(model["context_window"]), answer_limit(model), layers, project["sources"] if ps.get("use_sources") else [],
                 [{"id": int(m["id"]), "role": str(m["role"]), "content": str(m["content"]), "unanonymized": bool(m.get("unanonymized")),
                   "attachment": bool(m.get("attachment_type"))} for m in history],
                 current,
@@ -570,7 +570,7 @@ class ChatService:
         except ContextOverflowException as e:
             raise ChatException(
                 "context_overflow",
-                f"Сообщение вместе с инструкциями не помещается в контекст выбранной модели (нужно ~{e.required} токенов, доступно {e.budget}). "
+                f"Сообщение вместе с инструкциями не помещается в контекст выбранной модели (нужно ~{e.required} токенов, доступно {e.budget}: окно модели {model['context_window']}, из него {answer_limit(model)} — на ответ). "
                 "Выберите модель с бо́льшим окном или сократите сообщение и файл. Если окно у модели на самом деле больше, "
                 "администратор может поправить его в разделе «Модели и резервирование».", 422) from None
 

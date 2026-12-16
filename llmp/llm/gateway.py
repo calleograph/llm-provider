@@ -10,6 +10,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
+from .. import db
 from ..anon.text import AnonymizedText
 from ..chat.core import ChatUser
 from ..http import HttpTransport, HttpTransportError
@@ -19,7 +20,7 @@ from .access import AccessPolicy
 from .adapters import AdapterRegistry, known_window
 from .errors import LlmException, LlmResult
 from .health import ModelHealthRepository
-from .models import ModelRepository
+from .models import ModelRepository, answer_limit
 from .providers import PHP_WS, ProviderConfig, ProviderRepository
 
 SOURCE = "llm_gateway"
@@ -106,7 +107,7 @@ class LlmGateway:
             model = allowed_models.get(candidate_id)
             # Резервная модель с меньшим окном, чем нужно собранному контексту, пропускается (иначе гарантированный отказ).
             if model is None or int(model["context_window"]) <= min_context or (
-                    candidate_id != model_id and int(model["context_window"]) - int(model["max_output_tokens"]) < required_context):
+                    candidate_id != model_id and int(model["context_window"]) - answer_limit(model) < required_context):
                 continue
             try:
                 self.access_policy.assert_allowed(user, int(model["provider_id"]))   # права — на каждую резервную модель отдельно
@@ -116,7 +117,7 @@ class LlmGateway:
                 continue
             if not provider.is_enabled:
                 continue
-            config = provider.with_model(candidate_id, str(model["model"]), int(model["max_output_tokens"]), model["temperature"])
+            config = provider.with_model(candidate_id, str(model["model"]), answer_limit(model), model["temperature"])
             attempt = 0
             while True:
                 if attempts_total >= failover.MAX_ATTEMPTS_TOTAL or (time.monotonic() - started) + min(config.response_timeout, 60) > time_budget_seconds:
@@ -136,6 +137,15 @@ class LlmGateway:
                     if decision["cooldown"] >= 300 and self.alert is not None:
                         self.alert("model_alert", {"model": str(model["display_name"]), "provider": provider.name, "reason": reason,
                                                    "until": time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + decision["cooldown"]))}, f"model{candidate_id}")
+                    limit = e.context_limit() or 0
+                    if 1024 <= limit < int(model["context_window"]) and model["window_state"] != "manual":
+                        # Провайдер назвал настоящее окно: запомнить и повторить с ответом под него; следующий запрос соберётся уже по нему.
+                        self.models.save_window(model, limit)
+                        model = {**model, "context_window": limit, "window_state": "auto"}
+                        config = config.with_model(candidate_id, config.model, answer_limit(model), config.temperature)
+                        self.health.incident(candidate_id, provider.id, e.error_code, e.http_status, reason, "retry")
+                        attempt += 1
+                        continue
                     if decision["strip_params"] and config.temperature is not None:
                         config = config.without_optional_params()
                         self.health.incident(candidate_id, provider.id, e.error_code, e.http_status, reason, "retry_without_params")
@@ -148,7 +158,7 @@ class LlmGateway:
                         continue
                     if not decision["fallback"]:
                         raise
-                    if decision["needs_larger_context"]:
+                    if decision["needs_larger_context"] and (model["window_state"] is not None or int(model["context_window"]) != db.DEFAULT_WINDOW):
                         min_context = max(min_context, int(model["context_window"]))
                     nxt = chain[position + 1] if position + 1 < len(chain) else None
                     self.health.record_fallback(candidate_id)

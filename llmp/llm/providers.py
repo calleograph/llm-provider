@@ -134,11 +134,11 @@ class ProviderRepository:
             # Модель провайдера по умолчанию следует полям «Модель» и «Макс. токенов ответа» формы провайдера.
             self.conn.execute(
                 "UPDATE llm_models SET model = ?, display_name = CASE WHEN display_name = model THEN ? ELSE display_name END, "
-                "context_window = CASE WHEN model <> ? AND window_state = 'auto' THEN 32000 ELSE context_window END, "
+                "context_window = CASE WHEN model <> ? AND window_state = 'auto' THEN ? ELSE context_window END, "
                 "window_state = CASE WHEN model <> ? AND window_state = 'auto' THEN NULL ELSE window_state END, "
                 "max_output_tokens = ?, updated_at = ? WHERE provider_id = ? AND is_default = 1 "
                 "AND NOT EXISTS (SELECT 1 FROM llm_models o WHERE o.provider_id = ? AND o.model = ? AND o.is_default = 0)",
-                (b["model"], b["model"], b["model"], b["model"], b["max_tokens"], now, provider_id, provider_id, b["model"]),
+                (b["model"], b["model"], b["model"], db.DEFAULT_WINDOW, b["model"], b["max_tokens"], now, provider_id, provider_id, b["model"]),
             )
             db.seed_default_models(self.conn)
 
